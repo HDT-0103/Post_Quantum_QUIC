@@ -8,3 +8,4 @@ results/**/*.pcap
 results/**/*.sqlog
 results/real_chains/*/*.key
 __pycache__/
+build/

@@ -106,3 +106,40 @@ Kali Rolling, kernel 6.18.9, Go 1.27.3, quic-go v0.65.0 — `verify_testbed.sh`:
 Tổng byte server gửi trong handshake 10 KB: K1 10.704 B và K2 11.856 B. Phần chênh +1.152 B
 chủ yếu là ciphertext ML-KEM trong ServerHello: khi ngân sách tăng gấp đôi thì phần server phải
 gửi cũng tăng theo.
+
+## Tuần 2 — S1: ngưỡng 3× (RQ1)
+
+Chạy lại:
+
+```bash
+make sync
+ssh chriss@192.168.125.131 'bash -lc "cd pqquic && sudo python3 runner/sweep.py S1 --out results/raw/S1 && .venv/bin/python analysis/parse_qlog.py results/raw/S1"'
+rsync -az --exclude qlog chriss@192.168.125.131:pqquic/results/raw/S1/ results/raw/S1/
+python3 analysis/plot_s1.py results/raw/S1
+```
+
+S1 gồm 2.360 handshake ở RTT 50 ms (ping đo được 52 ms), không mất gói, chạy hết 5 phút:
+S1-coarse (1–20 KB, bước 1 KB, ×20), S1-fine (bước 128 B quanh hai ngưỡng, ×10),
+S1-edge (bước 16 B, ×20), S1-noamp (server tắt giới hạn 3×, ×5).
+Số liệu: `results/raw/S1/handshakes.csv`, tóm tắt: `results/S1_summary.csv`,
+đồ thị: `results/figures/fig_s1_*.png|pdf`.
+
+| | Ngân sách 3× | Ngưỡng theo mô hình | Ngưỡng đo được (1 RTT → 2 RTT) | Thời gian 1 RTT / 2 RTT |
+|---|---:|---:|---:|---:|
+| K1 X25519 | 3.840 B | 3.442 B | 3.426 → 3.456 B | 55,5 / 107,3 ms |
+| K2 X25519MLKEM768 | 7.680 B | 6.060 B | 6.045 → 6.076 B | 55,3 / 107,7 ms |
+
+- Mô hình trong [analysis/model.py](analysis/model.py) dự đoán đúng 100% trong 1.790 handshake
+  có kích thước cách ngưỡng hơn 32 B. Sát ngưỡng thì kết quả 1 hay 2 RTT là ngẫu nhiên, vì quic-go
+  thêm một transport parameter GREASE dài 0–15 B.
+- Hybrid ML-KEM chỉ nâng ngưỡng thêm **+2.618 B**, không phải +3,6 KB như mô hình ngây thơ
+  (ngân sách 3,6 → 7,2 KB): ServerHello lớn thêm 1.088 B và không gộp được vào datagram đầu.
+- Cả chuỗi ML-DSA-44 (10.572 B) lẫn ML-DSA-65 (14.519 B) đều vượt ngưỡng với **cả K1 và K2** →
+  luôn tốn thêm 1 RTT (≈ +52 ms ở RTT 50 ms). Chuỗi ECDSA (1.033 B) nằm xa dưới ngưỡng.
+- Server đối chứng (tắt 3×) luôn xong trong 1 RTT ⇒ RTT phát sinh hoàn toàn do giới hạn 3×.
+- **Giới hạn cứng của quic-go:** client từ chối dữ liệu Handshake vượt 16 KiB
+  (`MaxCryptoStreamOffset`, lỗi `CRYPTO_BUFFER_EXCEEDED`) ⇒ chuỗi có A > 16.224 B, trong đó có
+  **ML-DSA-87 thật (19.753 B)**, không bắt tay được dù có hay không có giới hạn 3×.
+- Khoảng 1,7% số handshake chậm thêm 20–150 ms dù không mất gói hay truyền lại; hiện tượng này
+  có ở cả server đối chứng nên là nhiễu lập lịch của VM. Đồ thị S1 vì vậy dùng trung vị/IQR;
+  khi đọc p95 ở S2/S3 cần tính đến nhiễu này.

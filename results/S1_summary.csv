@@ -1,0 +1,3 @@
+group,budget,model_threshold,naive_threshold,measured_last_1rtt,measured_first_2rtt,first_failing_size,ch_bytes_median,client_flight_median,hs_ms_1rtt_median,hs_ms_2rtt_median
+x25519,3840,3442,3350,3426,3456,17000,302.0,1280.0,55.4655,107.348
+mlkem,7680,6060,5862,6045,6076,17000,1525.0,2560.0,55.339,107.703

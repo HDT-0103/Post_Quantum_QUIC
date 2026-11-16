@@ -16,6 +16,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlog"
+	"github.com/quic-go/quic-go/qlogwriter"
 
 	"pqquic/internal/certgen"
 )
@@ -33,6 +34,7 @@ type result struct {
 	Run         int     `json:"run"`
 	Group       string  `json:"group"`
 	Negotiated  string  `json:"negotiated,omitempty"`
+	ODCID       string  `json:"odcid"` // names the qlog files: <odcid>_client.sqlog / <odcid>_server.sqlog
 	HandshakeMs float64 `json:"handshake_ms"`
 	Err         string  `json:"err,omitempty"`
 	Start       string  `json:"start"`
@@ -70,12 +72,16 @@ func main() {
 			MinVersion:       tls.VersionTLS13,
 			CurvePreferences: curves,
 		}
+		r := result{Run: i, Group: *group}
 		qconf := &quic.Config{
-			Tracer:               qlog.DefaultConnectionTracer,
+			Tracer: func(ctx context.Context, isClient bool, id quic.ConnectionID) qlogwriter.Trace {
+				r.ODCID = id.String()
+				return qlog.DefaultConnectionTracer(ctx, isClient, id)
+			},
 			HandshakeIdleTimeout: *timeout,
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-		r := result{Run: i, Group: *group, Start: time.Now().UTC().Format(time.RFC3339Nano)}
+		r.Start = time.Now().UTC().Format(time.RFC3339Nano)
 		t0 := time.Now()
 		conn, err := quic.DialAddr(ctx, *addr, tlsConf, qconf) // returns when the handshake is complete
 		r.HandshakeMs = float64(time.Since(t0).Microseconds()) / 1000
