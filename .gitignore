@@ -1,0 +1,10 @@
+bin/
+.venv/
+.DS_Store
+certs/*
+!certs/.gitkeep
+results/raw/
+results/**/*.pcap
+results/**/*.sqlog
+results/real_chains/*/*.key
+__pycache__/

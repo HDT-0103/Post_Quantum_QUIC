@@ -1,0 +1,49 @@
+== 0. environment
+date:      2026-11-16T15:15:39Z
+host:      kali-lab
+os:        Kali GNU/Linux Rolling
+kernel:    6.18.9+kali-amd64
+cpu:       Intel(R) Core(TM) i5-1038NG7 CPU @ 2.00GHz x4
+mem:       7.7Gi
+go:        go version go1.27.3 linux/amd64
+quic-go:   v0.65.0
+iproute2:  ip utility, iproute2-7.3.0, libbpf 1.6.2
+openssl:   OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)
+tshark:    TShark (Wireshark) 4.6.9.
+python:    Python 3.14.10
+sch_netem: loaded
+rmem_max:  7500000
+clocksrc:  tsc
+  PASS  sch_netem loaded
+== build
+  PASS  binaries built
+== 1. netns + delay accuracy
+netns up: pq-client(10.10.0.1) <-> pq-server(10.10.0.2), mtu 1500
+  PASS  rtt 0ms -> measured 0.052ms
+  PASS  rtt 20ms -> measured 21.182ms
+  PASS  rtt 50ms -> measured 51.225ms
+  PASS  rtt 100ms -> measured 101.174ms
+  PASS  rtt 300ms -> measured 301.109ms
+== 2. loss accuracy (round-trip loss = 1-(1-p)^2)
+  PASS  loss 1%/dir -> 1.7% rt (expect ~1.99%)
+  PASS  loss 5%/dir -> 10.675% rt (expect ~9.75%)
+== 3. iperf3 UDP, no netem loss
+  PASS  iperf3 UDP 200 Mbit/s loss 0%
+== 4. QUIC handshake (RTT 50 ms): small chain vs 10 KB chain
+  PASS  verify_small x25519 (X25519): median 54.377 ms
+  PASS  verify_small mlkem (X25519MLKEM768): median 55.217 ms
+  PASS  verify_10k x25519 (X25519): median 105.94 ms
+  PASS  verify_10k mlkem (X25519MLKEM768): median 106.57 ms
+  PASS  small/x25519 ≈ 1 RTT
+  PASS  10KB/x25519 ≈ 2 RTT
+  PASS  small/mlkem ≈ 1 RTT
+  PASS  10KB/mlkem ≈ 2 RTT
+== 5. pcap: server bytes before the client's 2nd datagram vs 3x budget
+  [x25519] client 1st flight: 1 datagram(s), 1280 B -> budget 3840 B
+  [x25519] server before client's next datagram: 3 datagrams, 3840 B (whole handshake: 10704 B)
+  PASS  x25519: server respected 3x and stalled before client's next datagram
+  [mlkem] client 1st flight: 2 datagram(s), 2560 B -> budget 7680 B
+  [mlkem] server before client's next datagram: 6 datagrams, 7680 B (whole handshake: 11856 B)
+  PASS  mlkem: server respected 3x and stalled before client's next datagram
+
+ALL CHECKS PASSED

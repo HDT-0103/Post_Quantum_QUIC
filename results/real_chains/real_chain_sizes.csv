@@ -1,0 +1,5 @@
+alg,openssl,root_der,intermediate_der,leaf_der,certificate_msg,signature,cert_verify_msg,auth_bytes
+ECDSA-P256,3.6.4,427,437,500,955,70,78,1033
+ML-DSA-44,3.6.4,4021,4032,4094,8144,2420,2428,10572
+ML-DSA-65,3.6.4,5550,5561,5623,11202,3309,3317,14519
+ML-DSA-87,3.6.4,7508,7519,7581,15118,4627,4635,19753
