@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlog"
@@ -43,17 +45,44 @@ func main() {
 	defer stop()
 	log.Printf("listening on %s (chain %d certs)", *addr, len(cert.Certificate))
 
+	var (
+		mu    sync.Mutex
+		conns []*quic.Conn
+	)
 	for {
 		conn, err := ln.Accept(ctx) // returns once the handshake has completed
 		if err != nil {
 			if ctx.Err() != nil {
-				log.Print("shutting down")
-				ln.Close()
+				shutdown(ln, &mu, conns)
 				return
 			}
 			log.Printf("accept: %v", err)
 			continue
 		}
-		go func() { <-conn.Context().Done() }()
+		mu.Lock()
+		conns = append(conns, conn)
+		mu.Unlock()
 	}
+}
+
+// shutdown closes every connection and waits for it to finish, so that each
+// connection's qlog is flushed: a qlog is written through a buffer that is only
+// flushed when the connection's run loop ends (under loss a connection may still
+// be open when the runner stops the server).
+func shutdown(ln *quic.Listener, mu *sync.Mutex, conns []*quic.Conn) {
+	log.Print("shutting down")
+	mu.Lock()
+	defer mu.Unlock()
+	for _, c := range conns {
+		c.CloseWithError(0, "server shutdown")
+	}
+	deadline := time.After(2 * time.Second)
+	for _, c := range conns {
+		select {
+		case <-c.Context().Done():
+		case <-deadline:
+		}
+	}
+	ln.Close() // also closes connections still in the handshake
+	time.Sleep(200 * time.Millisecond)
 }

@@ -11,7 +11,12 @@ Per handshake (server qlog):
   amp_limited          new Handshake CRYPTO data was sent only after the client's
                        next packet arrived (i.e. the server had stalled)
   crypto_retx          retransmitted CRYPTO frames (loss scenarios)
-Client qlog: hs_ms_qlog = first Initial sent -> handshake_complete.
+  srv_pto_expired, srv_lost   PTO timer expiries / packets declared lost (server)
+  srv_wait_ms          first CRYPTO packet sent -> next client packet received (for a
+                       server stalled by the 3x limit: how long the stall lasted)
+Client qlog: hs_ms_qlog = first Initial sent -> handshake_complete;
+  cli_pto_expired, cli_lost, cli_pkts (all until handshake_complete);
+  cli_first_pto_ms     time of the first client PTO (probe) after its first packet
 
 usage: python analysis/parse_qlog.py results/raw/S1_xxx [more dirs...]
 """
@@ -25,12 +30,28 @@ import pandas as pd
 
 
 def load_qlog(path: Path) -> list[dict]:
-    recs = [json.loads(x) for x in path.read_text().split("\x1e") if x.strip()]
+    recs = []
+    for x in path.read_text().split("\x1e"):
+        if x.strip():
+            try:
+                recs.append(json.loads(x))
+            except json.JSONDecodeError:  # truncated last record (process killed before flush)
+                print(f"warning: truncated qlog {path.name}", file=sys.stderr)
+                break
     return sorted(recs[1:], key=lambda r: r["time"])  # recs[0] is the file header
 
 
 def crypto_frames(ev: dict) -> list[tuple[int, int]]:
     return [(f["offset"], f["length"]) for f in ev["data"].get("frames", []) if f["frame_type"] == "crypto"]
+
+
+def pto_events(evs: list[dict], t_end: float = float("inf")) -> list[dict]:
+    return [e for e in evs if e["name"] == "recovery:loss_timer_updated"
+            and e["data"].get("event_type") == "expired" and e["time"] <= t_end]
+
+
+def count_pto(evs: list[dict], t_end: float = float("inf")) -> int:
+    return len(pto_events(evs, t_end))
 
 
 def server_metrics(evs: list[dict]) -> dict:
@@ -68,13 +89,14 @@ def server_metrics(evs: list[dict]) -> dict:
             hi[pt] = max(hi[pt], off + ln)
         if e["time"] < t_resume:
             hi_before_resume = hi["handshake"]
-    pto = sum(1 for e in evs if e["name"] == "recovery:loss_timer_updated"
-              and e["data"].get("event_type") == "expired")
+    pto = count_pto(evs, t_done)
+    lost = sum(1 for e in evs if e["name"] == "recovery:packet_lost" and e["time"] <= t_done)
     return dict(client_flight_bytes=client_flight, ch_bytes=ch, budget=3 * client_flight,
                 srv_flight1_bytes=flight1, srv_total_bytes=total,
                 sh_bytes=hi["initial"], srv_hs_crypto=hi["handshake"],
                 srv_hs_crypto_flight1=hi_before_resume,
-                amp_limited=new_after_resume, crypto_retx=retx, srv_pto_expired=pto)
+                amp_limited=new_after_resume, crypto_retx=retx, srv_pto_expired=pto, srv_lost=lost,
+                srv_wait_ms=t_resume - t_first_send if t_resume != float("inf") else None)
 
 
 def client_metrics(evs: list[dict]) -> dict:
@@ -83,8 +105,14 @@ def client_metrics(evs: list[dict]) -> dict:
                    and e["data"].get("new") == "handshake_complete"), None)
     if not sent or t_done is None:
         return {}
+    t0 = sent[0]["time"]
     n_init = sum(1 for e in sent if e["data"]["header"]["packet_type"] == "initial" and e["time"] < t_done)
-    return dict(hs_ms_qlog=t_done - sent[0]["time"], cli_initial_pkts=n_init)
+    ptos = pto_events(evs, t_done)
+    return dict(hs_ms_qlog=t_done - t0, cli_initial_pkts=n_init,
+                cli_pkts=sum(1 for e in sent if e["time"] < t_done),
+                cli_pto_expired=len(ptos),
+                cli_first_pto_ms=ptos[0]["time"] - t0 if ptos else None,
+                cli_lost=sum(1 for e in evs if e["name"] == "recovery:packet_lost" and e["time"] <= t_done))
 
 
 def parse_dir(d: Path) -> pd.DataFrame:

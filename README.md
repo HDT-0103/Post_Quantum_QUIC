@@ -143,3 +143,71 @@ Số liệu: `results/raw/S1/handshakes.csv`, tóm tắt: `results/S1_summary.cs
 - Khoảng 1,7% số handshake chậm thêm 20–150 ms dù không mất gói hay truyền lại; hiện tượng này
   có ở cả server đối chứng nên là nhiễu lập lịch của VM. Đồ thị S1 vì vậy dùng trung vị/IQR;
   khi đọc p95 ở S2/S3 cần tính đến nhiễu này.
+
+## Tuần 3 — S2 (RTT) và S3 (mất gói): chi phí độ trễ (RQ2)
+
+Chạy lại:
+
+```bash
+make sync
+ssh chriss@192.168.125.131 'bash -lc "cd pqquic && sudo python3 runner/sweep.py S2 --out results/raw/S2 && sudo python3 runner/sweep.py S3 --out results/raw/S3 && .venv/bin/python analysis/parse_qlog.py results/raw/S2 results/raw/S3"'
+for s in S2 S3; do rsync -az --exclude qlog chriss@192.168.125.131:pqquic/results/raw/$s/ results/raw/$s/; done
+python3 analysis/plot_s23.py --s2 results/raw/S2 --s3 results/raw/S3
+```
+
+Ba chuỗi thật (ECDSA 1.033 B, ML-DSA-44 10.572 B, ML-DSA-65 14.519 B) × K1/K2, mỗi điều kiện chạy
+với **cả server thường và server đối chứng tắt 3×**, nên chi phí của giới hạn 3× được đo trực tiếp
+bằng hiệu (server − đối chứng), kèm khoảng tin cậy 95% bootstrap.
+S2: RTT 20/100/300 ms, không mất gói, ×20 (720 handshake). S3: RTT 100 ms, mất gói 0/1/3/5% mỗi chiều,
+×100 (4.800 handshake). **Không handshake nào thất bại.** Số liệu: `results/S2_summary.csv`,
+`results/S3_summary.csv`, đồ thị `results/figures/fig_s2_rtt.*`, `fig_s3_{loss,cost,cdf}.*`.
+
+**S2 — chi phí theo RTT** (trung vị, ping đo được 20,5 / 100,6 / 301,0 ms):
+
+| Chuỗi | K | 20 ms | 100 ms | 300 ms |
+|---|---|---:|---:|---:|
+| ECDSA | K1, K2 | ≈ 0 | ≈ 0 | ≈ 0 |
+| ML-DSA-44 | K1 | +20 ms | +102 ms | +301 ms (8/20 lần chỉ +0,67 RTT) |
+| ML-DSA-44 | K2 | +21 ms | +103 ms | **+199 ms = 0,67 RTT (20/20)** |
+| ML-DSA-65 | K1 / K2 | +21 / +19 ms | +99 ms | +302 ms |
+
+- Ở 20 và 100 ms, chuỗi vượt ngưỡng tốn đúng thêm 1 RTT, đúng như S1.
+- **Ở 300 ms, chi phí có thể nhỏ hơn 1 RTT.** quic-go chưa có mẫu RTT nên đặt PTO ban đầu
+  2 × 100 ms = 200 ms (`DefaultInitialRTT`), sớm hơn lúc phản hồi của server về tới (≈ 300 ms).
+  Client vì vậy gửi lại Initial: 2 datagram 1.280 B, làm server có thêm 7.680 B ngân sách giữa
+  chừng, và handshake K2 + ML-DSA-44 xong ở 1,67 RTT (đã kiểm từ qlog).
+  - Với K1 + ML-DSA-44, server tiêu 2.560 B của phần ngân sách mới vào việc gửi lại chính Initial
+    (PTO của server hết hạn trong lúc bị chặn). Phần còn lại thiếu khoảng 2,3 KB, nên chỉ 8/20 lần
+    may mắn về thứ tự sự kiện mới xong ở 1,67 RTT.
+  - ML-DSA-65 thì thiếu quá nhiều nên vẫn tốn 2 RTT.
+  - Hiệu ứng này phụ thuộc cài đặt: RFC 9002 khuyến nghị RTT ban đầu 333 ms (PTO ≈ 1 s), khi đó
+    không xảy ra ở 300 ms.
+
+**S3 — chi phí dưới mất gói** (RTT 100 ms; chi phí = server − đối chứng):
+
+| Mất gói | ML-DSA-44 trung vị | ML-DSA-44 trung bình | ML-DSA-65 trung vị | ML-DSA-65 trung bình | ECDSA |
+|---|---:|---:|---:|---:|---:|
+| 0% | +101 ms | +101 ms | +101 ms | +101 ms | ≈ 0 |
+| 1% | +102 ms | +90 … +96 ms | +101 ms | +93 … +112 ms | ≈ 0 |
+| 3% | +101 ms | +67 … +84 ms | +102 ms | +139 … +144 ms | ≈ 0 |
+| 5% | K1 +100 / K2 ≈ 0 ms | +77 … +81 ms | K1 +108 / K2 +13 ms | +87 … +136 ms | ≈ 0 |
+
+(khoảng "…" là K2 … K1 hoặc K1 … K2; CI 95% của trung bình rộng khoảng ±30 ms, xem CSV).
+
+- Trung vị vẫn là +1 RTT tới 3% mất gói. Ở 5%, server đối chứng với K2 cũng cần ≥ 2 RTT trong
+  khoảng 50–60% số lần (do phải khôi phục mất gói), nên RTT thêm do 3× trùng vào RTT khôi phục và
+  chi phí trung vị gần về 0.
+- Với ML-DSA-44, chi phí trung bình **giảm** khi mất gói tăng, vì chồng lấn với việc khôi phục mất
+  gói. Với ML-DSA-65 thì chi phí lại **tăng**, tới khoảng 140 ms ở 3%.
+- **Cơ chế làm phần đuôi tệ hơn:** server bị giới hạn 3× không được gửi gì, kể cả truyền lại, cho
+  tới khi nhận thêm một datagram của client. Nếu datagram đó (ACK đệm 1.280 B của client) hoặc một
+  phần chuyến đầu của server bị mất, server phải chờ PTO của client.
+  - Điều này xảy ra ở 1,3% / 7,7% / 8,7% số handshake bị giới hạn khi mất gói 1 / 3 / 5%.
+  - Mỗi lần như vậy server chờ 200–1.000 ms (trung vị 233 ms), và handshake mất khoảng 510 ms
+    (≈ 5 RTT) thay vì 206 ms.
+  - Riêng hiện tượng này góp khoảng +27–33 ms vào thời gian trung bình ở 3–5%.
+  - Server đối chứng không có điểm yếu này, vì nó đã gửi hết chuyến bay ngay từ đầu.
+- K2 nhạy với mất gói hơn K1 ngay cả khi không có 3×: ClientHello cần 2 datagram và ServerHello lớn
+  hơn, nên có nhiều gói hơn phải tới nơi.
+- p95 được ghi trong CSV nhưng không vẽ: với 100 lần chạy, nó chỉ dựa vào khoảng 5 handshake và nhảy
+  theo từng bước PTO, nên CI rộng ±300 ms.

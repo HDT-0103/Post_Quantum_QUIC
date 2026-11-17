@@ -72,8 +72,12 @@ def scenarios(args) -> list[Scenario]:
             # control: same coarse grid with the 3x limit disabled in the server
             Scenario("S1-noamp", kb_range(1000, 20000, 1000), [50], [0], args.reps or 5, servers=["server-noamp"]),
         ],
-        "S2": [Scenario("S2", rep_sizes, [20, 100, 300], [0], args.reps or 20)],
-        "S3": [Scenario("S3", rep_sizes, [100], [0, 1, 3, 5], args.reps or 100, timeout="60s")],
+        # S2/S3 also run the no-3x control server, so the latency cost of the limit
+        # is measured directly (server - server-noamp) under every condition
+        "S2": [Scenario("S2", rep_sizes, [20, 100, 300], [0], args.reps or 20,
+                        servers=["server", "server-noamp"])],
+        "S3": [Scenario("S3", rep_sizes, [100], [0, 1, 3, 5], args.reps or 100, timeout="60s",
+                        servers=["server", "server-noamp"])],
     }[args.scenario]
     if args.quick:  # a few points from each sub-scenario, for a smoke test
         for sc in s:
