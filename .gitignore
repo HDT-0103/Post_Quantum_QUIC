@@ -9,3 +9,11 @@ results/**/*.sqlog
 results/real_chains/*/*.key
 __pycache__/
 build/
+# LaTeX build files (PDFs are committed)
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.nav
+report/*.snm
+report/*.vrb

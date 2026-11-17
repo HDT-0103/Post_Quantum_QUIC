@@ -1,0 +1,252 @@
+% Slide trình bày — build: make report (xelatex, hai lượt)
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{fontspec}
+\usepackage{polyglossia}
+\setdefaultlanguage{vietnamese}
+\setsansfont{Arial}
+\setmonofont[Scale=0.85]{Menlo}
+\usepackage{booktabs,tikz,tabularx,array}
+\usetikzlibrary{positioning,arrows.meta}
+\graphicspath{{../results/figures/}}
+
+\definecolor{ink}{HTML}{15191C}
+\definecolor{ink2}{HTML}{4C555D}
+\definecolor{accent}{HTML}{0D6A6C}
+\definecolor{kone}{HTML}{2A78D6}
+\definecolor{ktwo}{HTML}{EB6834}
+\definecolor{bg}{HTML}{FCFCFB}
+\setbeamercolor{background canvas}{bg=bg}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{title}{fg=ink}
+\setbeamercolor{structure}{fg=accent}
+\setbeamerfont{frametitle}{series=\bfseries,size=\Large}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}{\color{accent}\textbullet}
+\setbeamertemplate{footline}{\hfill\color{ink2}\scriptsize\insertframenumber\,/\,\inserttotalframenumber\hspace{1.2em}\vspace{0.8em}}
+\newcommand{\kone}[1]{\textcolor{kone}{\textbf{#1}}}
+\newcommand{\ktwo}[1]{\textcolor{ktwo}{\textbf{#1}}}
+\newcommand{\bignum}[1]{{\fontsize{30}{32}\selectfont\bfseries #1}}
+
+\title{When Certificates Outgrow the Budget}
+\subtitle{Kích thước chứng chỉ hậu lượng tử và giới hạn chống khuếch đại 3× của QUIC}
+\author{Hồ Đình Trí -- 24127254}
+\institute{Mạng máy tính nâng cao (CSC11004) -- đề tài bonus}
+\date{Tháng 11/2026}
+
+\begin{document}
+
+\begin{frame}[plain]\titlepage\end{frame}
+
+\begin{frame}{Vấn đề: chứng chỉ PQ không vừa ngân sách 3×}
+\begin{columns}[T]
+\column{0.55\textwidth}
+\begin{itemize}
+\item ML-KEM (FIPS 203), ML-DSA (FIPS 204) đã chuẩn hoá 8/2024.
+\item X25519MLKEM768 đã \textbf{bật mặc định} trên Chrome, Firefox, Go 1.24 -- nhưng chữ ký ML-DSA thì chưa.
+\item RFC 9000 §8.1: trước khi xác thực địa chỉ client, server chỉ được gửi \textbf{tối đa 3×} số byte đã nhận.
+\item Phần chuyến bay vượt ngân sách phải chờ client trả lời: \textbf{thêm 1 RTT}.
+\end{itemize}
+\column{0.42\textwidth}\small
+\begin{tabular}{lr}\toprule
+Chuỗi thật & Cert + CertVerify\\\midrule
+ECDSA P-256 & 1.033\,B\\
+ML-DSA-44 & 10.572\,B\\
+ML-DSA-65 & 14.519\,B\\
+ML-DSA-87 & 19.753\,B\\\bottomrule
+\end{tabular}\\[6pt]
+\textcolor{ink2}{Đo trên chuỗi leaf + intermediate tạo bằng OpenSSL 3.6.}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Câu hỏi nghiên cứu}
+\begin{itemize}
+\item \textbf{RQ1 -- Ngưỡng 3×:} chuỗi chứng chỉ lớn đến bao nhiêu byte thì handshake QUIC phát sinh thêm RTT? Ngưỡng dịch chuyển bao nhiêu với \ktwo{X25519MLKEM768} (K2) thay vì \kone{X25519} (K1)?\\[8pt]
+\item \textbf{RQ2 -- Cái giá trên mạng xấu:} khi vượt ngưỡng, thời gian handshake tăng bao nhiêu ở RTT cao và khi có mất gói?\\[8pt]
+\item \textbf{Giả thuyết:} ECDSA dưới ngưỡng; ML-DSA vượt ngưỡng, tốn $\ge$ 1 RTT; ClientHello lai đẩy ngưỡng lên khoảng gấp đôi nhưng không đủ cho ML-DSA-65.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Testbed: 2 namespace, 1 lớp netem, 1 script điều phối}
+\centering
+\begin{tikzpicture}[node distance=1.2cm, box/.style={draw=ink2, rounded corners, fill=white, minimum height=1.3cm, align=center, font=\small}]
+\node[box, minimum width=3.3cm] (c) {\textbf{pq-client}\\10.10.0.1\\client quic-go (K1 / K2)};
+\node[box, right=1.0cm of c, minimum width=3.0cm, fill=accent!8] (n) {\textbf{veth + tc netem}\\RTT/2 + mất gói\\mỗi chiều};
+\node[box, right=1.0cm of n, minimum width=3.3cm] (s) {\textbf{pq-server}\\10.10.0.2\\server 3× hoặc đối chứng};
+\draw[-{Latex}, thick, ink2] (c) -- (n); \draw[-{Latex}, thick, ink2] (n) -- (c);
+\draw[-{Latex}, thick, ink2] (n) -- (s); \draw[-{Latex}, thick, ink2] (s) -- (n);
+\node[below=0.5cm of n, font=\small, text=ink2, align=center] {Kali Linux trong VMware, quic-go v0.65.0, Go 1.27.3, GSO/offload tắt\\qlog client + server, pcap kiểm tra, \texttt{runner/sweep.py} xáo trộn thứ tự};
+\end{tikzpicture}\\[10pt]
+\begin{itemize}\small
+\item \textbf{Chứng chỉ đệm:} ECDSA P-256 + extension không quan trọng chứa $N$ byte → quét liên tục kích thước.
+\item \textbf{Server đối chứng:} hệ số khuếch đại nâng lên 1.000 (\texttt{go build -overlay}) → chi phí 3× = server − đối chứng.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Kịch bản: 27.700 handshake}
+\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}Xr}\toprule
+& Mạng & Biến thay đổi & Handshake\\\midrule
+S1 & RTT 50\,ms & $A$ = 1--20.000\,B, bước 1.000 / 128 / 16\,B quanh ngưỡng; đối chứng & 2.360\\
+S2 & không mất gói & RTT 20 / 100 / 300\,ms × 3 chuỗi thật × 2 server & 720\\
+S2-sweep & RTT 300\,ms & $A$ = 1--16.000\,B, bước 500\,B: kiểm chứng mô hình & 620\\
+S3 & RTT 100\,ms & mất gói 0 / 1 / 3 / 5\% × 3 chuỗi × 2 server, 500 lần/điểm & 24.000\\\bottomrule
+\end{tabularx}\\[12pt]
+\begin{itemize}
+\item $A$ = byte Certificate + CertificateVerify (để đặt chuỗi ML-DSA thật lên cùng trục).
+\item Trung vị, p95, trung bình kèm CI 95\% bootstrap; tỉ lệ dùng khoảng Wilson.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{RQ1: thời gian handshake nhảy đúng tại ngưỡng}
+\centering\includegraphics[height=0.78\textheight]{fig_s1_handshake.pdf}
+\end{frame}
+
+\begin{frame}{RQ1: ngưỡng đo được}
+\begin{columns}[c]
+\column{0.5\textwidth}
+\centering
+\kone{\bignum{3.442\,B}}\\\small K1 X25519 (đo: 3.426 → 3.456)\\[14pt]
+\ktwo{\bignum{6.060\,B}}\\\small K2 X25519MLKEM768 (đo: 6.045 → 6.076)
+\column{0.5\textwidth}
+\begin{itemize}
+\item Ngân sách gấp đôi (3.840 → 7.680\,B) nhưng ngưỡng chỉ \textbf{+2.618\,B (+76\%)}: ServerHello lai lớn thêm 1.088\,B.
+\item Ngưỡng là một dải $\approx$16\,B (GREASE 0--15\,B).
+\item ECDSA rất xa dưới ngưỡng; \textbf{mọi chuỗi ML-DSA vượt ngưỡng} với cả K1 và K2.
+\item quic-go từ chối dữ liệu CRYPTO $>$ 16\,KiB → \textbf{ML-DSA-87 không bắt tay được}.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Vì sao ngưỡng nằm ở đó: mô hình đóng gói}
+\centering\includegraphics[width=0.95\textwidth]{fig_model_waterfall.pdf}\\
+\small Sai số mô hình $\le$ 1\,B; mô hình của đề xuất lệch −91\,B (K1) và −198\,B (K2).
+\end{frame}
+
+\begin{frame}{RQ2: RTT cao -- gói thăm dò của client nạp thêm ngân sách}
+\begin{columns}[c]
+\column{0.66\textwidth}
+\includegraphics[width=\textwidth]{fig_s2_sweep300.pdf}
+\column{0.32\textwidth}\small
+\begin{itemize}
+\item RTT $\le$ 200\,ms: vượt ngưỡng = \textbf{+1 RTT}.
+\item RTT $>$ 200\,ms: PTO đầu của client (200\,ms) gửi lại 2 × 1.280\,B → server có thêm 7.680\,B.
+\item Xong trong \textbf{RTT + 200\,ms} nếu phần còn lại vừa (K2 + ML-DSA-44: 20/20 lần).
+\item Mô hình viết trước, sweep đo sau: đúng cả 3 bậc.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{RQ2: mất gói -- chi phí trung vị vẫn là 1 RTT}
+\begin{columns}[c]
+\column{0.58\textwidth}
+\includegraphics[width=\textwidth]{fig_s3_decomp.pdf}
+\column{0.4\textwidth}\small
+{\footnotesize\begin{tabular}{lrr}\toprule
+Mất gói & p95 3× & p95 đối chứng\\\midrule
+0\% & 209--210 & 107--108\\
+1\% & 307--322 & 206--220\\
+3\% & 425--521 & 358--411\\
+5\% & 512--643 & 408--514\\\bottomrule
+\end{tabular}}\\[4pt]
+\textcolor{ink2}{ms, chuỗi ML-DSA, RTT 100\,ms}
+\begin{itemize}
+\item Trung vị: +1 RTT ở 15/16 ô.
+\item Trung bình: +81 … +140\,ms.
+\item p95: thêm khoảng 1--2 RTT.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Server bị chặn thì ``điếc''}
+\begin{columns}[c]
+\column{0.5\textwidth}
+\includegraphics[width=\textwidth]{fig_s3_stall.pdf}
+\column{0.48\textwidth}\small
+\begin{itemize}
+\item Server bị giới hạn 3× \textbf{không được truyền lại}.
+\item Mất datagram ServerHello \textit{hoặc} ACK của client → chờ PTO của client.
+\item Mô hình: $1-(1-p)^2$. Đo: 1,9 / 5,4 / 8,8\% ở 1 / 3 / 5\% -- đều trong CI.
+\item Mỗi lần: $\approx$515\,ms ($\approx$5 RTT) thay vì 206\,ms.
+\item Riêng mất ACK của client ($p$) là cái giá chỉ giới hạn 3× phải trả.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Mô hình so với thực đo}
+\begin{columns}[c]
+\column{0.45\textwidth}
+\includegraphics[width=\textwidth]{fig_model_check.pdf}
+\column{0.53\textwidth}
+\begin{itemize}
+\item \textbf{209/209 ô} không mất gói khớp (S1, S2, S2-sweep), kể cả 8 ô quic-go từ chối.
+\item Byte chuyến bay CRYPTO của server: lệch đúng một hằng số $\approx$92\,B (ACK và gói 1-RTT).
+\item Đo cao hơn mô hình 2--3\,ms mỗi round trip (xử lý).
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Kiểm tra giả thuyết}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.33\textwidth}>{\raggedright\arraybackslash}X}\toprule
+Giả thuyết & Kết quả\\\midrule
+ECDSA hiện tại dưới ngưỡng & \textcolor{accent}{\textbf{Đúng}} -- 1.033 vs 3.442\,B, không tốn thêm ở mọi điều kiện\\\addlinespace
+ML-DSA vượt ngưỡng, tốn $\ge$ 1 RTT & \textbf{Đúng một phần} -- đúng 1 RTT khi RTT $\le$ 200\,ms; ở 300\,ms có thể chỉ +200\,ms; ML-DSA-87 không bắt tay được\\\addlinespace
+ClientHello lai $\approx$ gấp đôi ngưỡng, không đủ cho ML-DSA-65 & \textbf{Sai về mức độ, đúng về kết luận} -- chỉ +76\%; không đủ cả cho ML-DSA-44\\\bottomrule
+\end{tabularx}
+\end{frame}
+
+\begin{frame}{Khuyến nghị cấu hình}
+\begin{itemize}
+\item Giữ Certificate + CertificateVerify $<$ \kone{$\approx$3,4\,KB} (client X25519) hoặc \ktwo{$\approx$6,0\,KB} (client lai) để còn 1 RTT với quic-go; stack khác: tính bằng \texttt{analysis/model.py}.
+\item Chuỗi ECDSA hiện tại: còn nhiều dư địa.
+\item Chuỗi ML-DSA: \textbf{không cấu hình nào vừa} -- kể cả chỉ gửi leaf ML-DSA-44 ($\approx$6.535\,B). Dự tính +1 RTT cho lần kết nối đầu.
+\item Cấp \textbf{NEW\_TOKEN}: client quay lại được xác thực ngay, không bị giới hạn 3× (RFC 9000 §8.1.3; chưa đo).
+\item Cho QUIC stack: nâng giới hạn 16\,KiB CRYPTO; không tiêu ngân sách mới vào việc gửi lại Initial khi đang bị chặn.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Hạn chế và hướng mở rộng}
+\begin{columns}[T]
+\column{0.48\textwidth}
+\textbf{Hạn chế}
+\begin{itemize}\small
+\item Một stack (quic-go v0.65.0).
+\item netem: mất gói độc lập, không burst.
+\item Chứng chỉ đệm: đúng byte, không có chi phí CPU của ML-DSA.
+\item Nhiễu máy ảo $\approx$1,7\% handshake → báo cáo trung vị và CI.
+\end{itemize}
+\column{0.48\textwidth}
+\textbf{Hướng mở rộng}
+\begin{itemize}\small
+\item aioquic, quiche, MsQuic, trình duyệt thật.
+\item NEW\_TOKEN và Retry.
+\item Nén chứng chỉ, rút gọn chuỗi với ML-DSA thật.
+\item Mất gói theo cụm; DoS.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Kết luận}
+\begin{itemize}
+\item Ngưỡng 3× với quic-go: \kone{3.442\,B} (X25519) và \ktwo{6.060\,B} (X25519MLKEM768), dự đoán được tới từng byte.
+\item ClientHello lai chỉ nới ngưỡng 76\% -- \textbf{không chuỗi ML-DSA nào vừa}: +1 RTT (hoặc +200\,ms ở RTT 300\,ms); ML-DSA-87 không bắt tay được.
+\item Dưới mất gói: trung vị vẫn +1 RTT, nhưng server bị chặn phụ thuộc vào một datagram của client → đuôi tệ thêm 1--2 RTT.
+\item Testbed, dữ liệu tóm tắt và báo cáo: \texttt{make reproduce} chạy lại toàn bộ.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Demo}
+\small Trên VM (hoặc từ Mac: \texttt{make demo}), khoảng 1 phút:
+\begin{verbatim}
+sudo scripts/demo.sh            # RTT 100 ms, no loss
+sudo scripts/demo.sh 300        # RTT 300 ms: client probe top-up
+\end{verbatim}
+\begin{enumerate}
+\item Chuỗi ECDSA (1.033\,B), K1: $\approx$1 RTT.
+\item Chuỗi cỡ ML-DSA-44 (10.572\,B), K1 và K2: $\approx$2 RTT; tcpdump cho thấy server dừng ở 3 / 6 datagram rồi chờ.
+\item Cùng chuỗi với server đối chứng (tắt 3×): lại $\approx$1 RTT.
+\end{enumerate}
+\end{frame}
+
+\end{document}

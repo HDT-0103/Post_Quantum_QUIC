@@ -1,0 +1,232 @@
+% Báo cáo cuối kỳ — build: make report (xelatex, hai lượt)
+\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage{polyglossia}
+\setdefaultlanguage{vietnamese}
+\setotherlanguage{english}
+\setmainfont{Times New Roman}
+\setsansfont{Arial}
+\setmonofont[Scale=0.88]{Menlo}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx,booktabs,tabularx,array,float,caption,subcaption,enumitem,microtype,xcolor,amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\titleformat{\section}{\large\bfseries\sffamily}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries\sffamily}{\thesubsection.}{0.5em}{}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+\graphicspath{{../results/figures/}}
+\newcommand{\B}[1]{#1\,\textup{B}}
+\newcommand{\ms}[1]{#1\,ms}
+\newcolumntype{R}{>{\raggedleft\arraybackslash}X}
+
+\title{\sffamily\bfseries When Certificates Outgrow the Budget\\[4pt]
+\large Ảnh hưởng của kích thước chứng chỉ hậu lượng tử đến độ trễ handshake QUIC\\dưới giới hạn chống khuếch đại 3×}
+\author{Hồ Đình Trí -- 24127254\\[2pt]\small Mạng máy tính nâng cao (CSC11004) -- đề tài bonus}
+\date{Tháng 11/2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Trước khi xác thực địa chỉ client, server QUIC chỉ được gửi tối đa 3 lần số byte đã nhận (RFC 9000 §8.1). Chuỗi chứng chỉ hậu lượng tử (ML-DSA) lớn gấp nhiều lần chuỗi ECDSA nên có thể vượt ngân sách này và làm handshake chờ thêm một vòng (RTT). Đề tài đo chính xác ngưỡng đó trên testbed có kiểm soát (quic-go v0.65.0, hai network namespace, \texttt{tc netem}), dùng chứng chỉ ECDSA có đệm để quét liên tục kích thước từ 1 đến \B{20.000}, với hai kiểu trao đổi khoá X25519 (K1) và X25519MLKEM768 (K2). Tổng cộng \textbf{27.700 handshake} đã được đo.
+Ngưỡng đo được là \B{3.442} (K1) và \B{6.060} (K2) byte Certificate + CertificateVerify, khớp mô hình đóng gói chi tiết với sai số dưới \B{1}; mô hình của đề xuất lệch \B{91} và \B{198}. ClientHello lai làm ngân sách tăng gấp đôi nhưng ngưỡng chỉ tăng 76\%, không đủ cho cả chuỗi ML-DSA-44 lẫn ML-DSA-65; chuỗi ML-DSA-87 thì không bắt tay được với quic-go do giới hạn 16\,KiB dữ liệu CRYPTO. Khi vượt ngưỡng, handshake tốn đúng thêm 1 RTT ở RTT $\le$ \ms{200}; ở \ms{300} chi phí có thể giảm còn \ms{200} nhờ gói thăm dò (PTO) của client vô tình nạp thêm ngân sách. Dưới mất gói 1--5\%, chi phí trung vị vẫn là 1 RTT, nhưng server bị chặn không thể truyền lại, nên 2--9\% số handshake phải chờ một chu kỳ PTO (\(\approx\)5 RTT); p95 tăng thêm 1--2 RTT. Mô hình mở rộng dự đoán đúng cả hai cơ chế này.
+\end{abstract}
+
+\section{Giới thiệu}
+NIST đã chuẩn hoá ML-KEM (FIPS 203) và ML-DSA (FIPS 204) vào tháng 8/2024. Trao đổi khoá lai X25519MLKEM768 đã được bật mặc định trên Chrome, Firefox, Cloudflare và trong \texttt{crypto/tls} của Go từ bản 1.24, nhưng chữ ký ML-DSA vẫn chưa được dùng trong Web PKI. Một lý do là kích thước: khoá công khai ML-DSA-44 dài \B{1.312} và chữ ký khoảng \B{2.420}, so với \B{64} và khoảng \B{72} của ECDSA P-256~\cite{fips204}. Một chuỗi hai chứng chỉ cộng CertificateVerify dễ vượt \B{10.000}.
+
+Trên QUIC, kích thước này va chạm với cơ chế chống khuếch đại: trước khi địa chỉ client được xác thực, server chỉ được gửi tối đa 3 lần số byte đã nhận~\cite{rfc9000}. Nawrocki và cộng sự~\cite{nawrocki} đã cho thấy trên Internet, chứng chỉ ECC/RSA lớn khiến nhiều handshake QUIC tốn thêm RTT; Westerbaan~\cite{westerbaan} và Sikeridis và cộng sự~\cite{sikeridis} đo độ chậm của chữ ký PQ trên TLS/TCP; Kempf và cộng sự~\cite{kempf} đo chi phí mật mã PQ trên các QUIC stack. Câu hỏi về kích thước PQ cùng ClientHello lai dưới giới hạn 3× vẫn chưa được đo có kiểm soát. Đề tài trả lời hai câu hỏi:
+\begin{itemize}
+\item \textbf{RQ1 (chính):} chuỗi chứng chỉ lớn đến bao nhiêu byte thì handshake phát sinh thêm RTT, và ngưỡng dịch chuyển bao nhiêu khi client dùng X25519MLKEM768 thay vì X25519?
+\item \textbf{RQ2 (phụ):} khi vượt ngưỡng, thời gian handshake tăng bao nhiêu ở RTT cao và khi có mất gói?
+\end{itemize}
+Đóng góp: (1) testbed mã nguồn mở, tái lập bằng một lệnh; (2) ngưỡng đo được tới từng 16 byte cho K1 và K2, kèm phân rã byte theo từng thành phần; (3) mô hình giải thích được mọi kết quả không mất gói (209/209 ô thí nghiệm) và tỉ lệ ``server điếc'' dưới mất gói; (4) hai cơ chế chưa được mô tả trong đề xuất: gói thăm dò của client nạp thêm ngân sách ở RTT cao, và server bị chặn không truyền lại được dưới mất gói; (5) khuyến nghị cấu hình cho người vận hành.
+
+\section{Nền tảng}
+\textbf{Handshake QUIC và TLS 1.3.} Client gửi ClientHello trong các gói Initial; mọi datagram chứa gói Initial của client phải được đệm tới ít nhất \B{1.200}~\cite{rfc9000}. Server trả lời bằng ServerHello (gói Initial), rồi EncryptedExtensions, Certificate, CertificateVerify và Finished trong các gói Handshake~\cite{rfc9001}. Nếu toàn bộ chuyến bay này gửi được ngay, handshake xong trong 1 RTT.
+
+\textbf{Giới hạn chống khuếch đại.} Cho tới khi xác thực được địa chỉ (khi nhận được một gói Handshake từ client, hoặc một token hợp lệ), server không được gửi quá 3 lần số byte đã nhận (RFC 9000 §8.1). Phần còn lại của chuyến bay phải chờ datagram tiếp theo của client (thường là ACK), tức thêm một RTT.
+
+\textbf{Khôi phục mất gói.} Trước khi có mẫu RTT, quic-go đặt RTT ban đầu \ms{100}, nên hẹn giờ thăm dò (PTO) đầu tiên là $2 \times 100 = \ms{200}$; khi hết hạn, nó gửi 2 gói thăm dò~\cite{rfc9002}. RFC 9002 khuyến nghị RTT ban đầu \ms{333}.
+
+\textbf{ML-KEM trong ClientHello.} Khoá chia sẻ X25519MLKEM768 dài \B{1.216}; Go gửi kèm cả khoá X25519, nên ClientHello của K2 dài khoảng \B{1.525} và cần 2 datagram, tức ngân sách server tăng gấp đôi. Đổi lại, ServerHello mang ciphertext ML-KEM \B{1.088} và tăng từ \B{90} lên \B{1.178}~\cite{ecdhemlkem}.
+
+\section{Phương pháp}
+\subsection{Testbed}
+Hai network namespace \texttt{pq-client} (10.10.0.1) và \texttt{pq-server} (10.10.0.2) nối bằng một cặp veth trên máy ảo Kali Linux (kernel 6.18.9, VMware Fusion, 4 vCPU, \(8\)\,GB). \texttt{tc netem} trên mỗi đầu veth thêm RTT/2 và tỉ lệ mất gói độc lập theo mỗi chiều. GSO/GRO/TSO tắt để netem xử lý từng gói. Client và server là chương trình quic-go v0.65.0 tối giản (Go 1.27.3); mỗi handshake là một handshake đầy đủ, không resumption, không 0-RTT. Server đối chứng (\texttt{server-noamp}) được build bằng \texttt{go build -overlay} với hệ số khuếch đại nâng lên 1.000, nên coi như không có giới hạn 3×. Trước khi đo, \texttt{verify\_testbed.sh} kiểm tra độ chính xác độ trễ và mất gói của netem, iperf3 ở 200\,Mbit/s không mất gói, và từ pcap xác nhận server dừng đúng ở \B{3.840} (K1) và \B{7.680} (K2).
+
+\subsection{Chứng chỉ đệm và chuỗi thật}
+Với giới hạn 3×, điều quan trọng là số byte, không phải thuật toán ký. Chuỗi thí nghiệm là ECDSA P-256 (root → intermediate → leaf); leaf mang một extension không quan trọng (OID tài liệu RFC 5612) chứa $N$ byte đệm. Trục hoành mọi đồ thị là $A$ = byte của thông điệp Certificate + CertificateVerify, để đặt được chuỗi thật lên cùng trục: chuỗi ML-DSA thật mang chữ ký \B{2.400--4.600} trong CertificateVerify. Các chuỗi thật được tạo bằng OpenSSL 3.6 (Bảng~\ref{tab:chains}).
+
+\begin{table}[H]\centering\small
+\caption{Kích thước chuỗi thật (leaf + intermediate), byte.}\label{tab:chains}
+\begin{tabular}{lrrr}\toprule
+Thuật toán & Certificate & CertificateVerify & $A$ (tổng)\\\midrule
+ECDSA P-256 & 955 & 78 & 1.033\\
+ML-DSA-44 & 8.144 & 2.428 & 10.572\\
+ML-DSA-65 & 11.202 & 3.317 & 14.519\\
+ML-DSA-87 & 15.118 & 4.635 & 19.753\\\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Kịch bản và đo lường}
+\begin{table}[H]\centering\small
+\caption{Các kịch bản. Mọi kịch bản chạy cả K1 và K2; S2, S3 chạy thêm server đối chứng.}\label{tab:scen}
+\begin{tabularx}{\linewidth}{llXr}\toprule
+Kịch bản & Mạng & Biến thay đổi & Handshake\\\midrule
+S1 & RTT \ms{50}, không mất gói & $A$ = 1--\B{20.000}, bước \B{1.000}; bước \B{128} và \B{16} quanh hai ngưỡng; đối chứng & 2.360\\
+S2 & không mất gói & RTT 20/100/300\,ms; 3 chuỗi thật & 720\\
+S2-sweep & RTT \ms{300} & $A$ = 1--\B{16.000}, bước \B{500} (kiểm chứng mô hình) & 620\\
+S3 + S3b & RTT \ms{100} & mất gói 0/1/3/5\% mỗi chiều; 3 chuỗi thật; 500 lần/điểm & 24.000\\\bottomrule
+\end{tabularx}\end{table}
+
+Thứ tự kích thước và nhóm được xáo trộn; mỗi tiến trình client bỏ handshake khởi động đầu tiên. RTT thật được đo bằng ping trước mỗi điều kiện (netem cộng thêm khoảng \ms{1,2} cố định). Thời gian handshake do client đo (từ lúc gọi \texttt{Dial} tới khi handshake hoàn tất). Từ qlog của server, công cụ phân tích tính số byte client gửi, số byte server gửi trước khi bị chặn, thời gian chặn, số gói mất và số lần PTO. Thống kê: trung vị, p95 và trung bình kèm khoảng tin cậy 95\% bootstrap (4.000 lần lấy mẫu lại); chi phí của giới hạn 3× = (server thường) − (server đối chứng); tỉ lệ dùng khoảng Wilson.
+
+\section{Mô hình}
+\subsection{Ngưỡng 3× (RQ1)}
+Đề xuất dùng điều kiện $S \le 3 B_0$ với $B_0 = \B{1.200}$ mỗi datagram client. Mô hình chi tiết thay bằng các hằng số đọc được từ mã nguồn quic-go và kiểm lại bằng qlog: client đệm mọi datagram Initial lên \B{1.280}; mỗi gói Handshake đầy chở được \B{1.244} dữ liệu TLS (\B{36} header, tag AEAD và khung CRYPTO); datagram đầu của server chở gói Initial (ServerHello, \B{41} overhead) và, nếu còn chỗ, một gói Handshake gộp kèm. Với ServerHello lai \B{1.178}, chỗ trống còn lại (\B{61}) quá nhỏ nên quic-go đệm gói Initial thay vì gộp. Hình~\ref{fig:waterfall} phân rã ngân sách thành ngưỡng:
+\[ A^* = 3 \cdot 1280 \cdot n_c - \text{SH} - (\text{EE} + \text{Fin}) - \text{overhead gói} - \text{chỗ trống}, \]
+cho $A^*_{K1} = \B{3.442}$ và $A^*_{K2} = \B{6.060}$. Một transport parameter GREASE dài ngẫu nhiên 0--\B{15} làm EncryptedExtensions dao động, nên ngưỡng là một dải rộng khoảng \B{16}.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{fig_model_waterfall.pdf}
+\caption{Từ ngân sách của đề xuất tới ngưỡng của mô hình. Riêng ServerHello lai (\B{-1.178}) và chỗ trống không gộp được (\B{-61}) giải thích vì sao ngưỡng K2 chỉ tăng \B{2.618} trong khi ngân sách tăng \B{3.840}.}\label{fig:waterfall}
+\end{figure}
+
+\subsection{RTT cao: gói thăm dò nạp thêm ngân sách}
+Khi RTT $>$ \ms{200}, PTO đầu tiên của client hết hạn trước khi phản hồi của server về tới. Client gửi 2 gói Initial thăm dò (\(2 \times \B{1.280}\)); chúng tới server ở thời điểm $\text{PTO} + \text{RTT}/2$ và nâng ngân sách thêm \(3 \times 2 \times 1280 = \B{7.680}\). Nếu phần còn lại của chuyến bay vừa với ngân sách này, handshake xong trong $\text{RTT} + \ms{200}$ thay vì $2\,\text{RTT}$. PTO của chính server (đặt khi nó gửi chuyến bay, cũng \ms{200}) hết hạn cùng lúc; nếu nó thắng, server tiêu \(2 \times \B{1.280}\) ngân sách mới để gửi lại Initial. Do đó: luôn xong sớm khi $A \le \B{8.381}$ (K1) / \B{10.999} (K2); tuỳ cuộc đua khi $A$ tới \B{10.869} / \B{13.487}; vượt quá thì 2 RTT.
+
+\subsection{Mất gói: server bị chặn thì ``điếc''}
+Server bị giới hạn 3× không được gửi gì, kể cả truyền lại. Hai datagram đơn lẻ quyết định thời gian chặn: datagram chứa ServerHello (thiếu nó, client không giải mã được phần còn lại và im lặng) và datagram ACK đệm của client (thứ duy nhất mở khoá server). Mất một trong hai thì cả hai bên chờ PTO của client, nên xác suất chặn kéo dài là
+\[ P_{\text{điếc}} = 1 - (1-p)^2 , \]
+trong đó chỉ phần mất ACK của client (xác suất $p$) là cái giá riêng của giới hạn 3×: server đối chứng đã gửi hết chuyến bay nên không cần ACK đó. Phân loại 71 lần chặn dài trong S3 từ qlog cho 36 lần mất ServerHello và 35 lần mất ACK của client.
+
+\section{Kết quả RQ1: ngưỡng 3×}
+Hình~\ref{fig:s1} cho thấy thời gian handshake nhảy từ 1 lên 2 RTT đúng tại ngưỡng mô hình; server đối chứng ở 1 RTT với mọi kích thước, nên RTT thêm hoàn toàn do giới hạn 3×. Quét bước \B{16} quanh ngưỡng (Hình~\ref{fig:thr}) cho ngưỡng đo được trong Bảng~\ref{tab:thr}.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.92\linewidth]{fig_s1_handshake.pdf}
+\caption{S1: thời gian handshake (trung vị và IQR) theo $A$ ở RTT \ms{52}. Đường gạch chấm: ngưỡng mô hình; đường chấm: chuỗi thật. Vùng tô xám: quic-go từ chối.}\label{fig:s1}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\caption{Ngưỡng: mô hình so với đo được (byte $A$).}\label{tab:thr}
+\begin{tabular}{lrrrrrr}\toprule
+& Ngân sách & Đề xuất & Mô hình & Đo: 1 RTT cuối & Đo: 2 RTT đầu & 1 / 2 RTT\\\midrule
+K1 X25519 & 3.840 & 3.350 & \textbf{3.442} & 3.426 & 3.456 & 55,5 / 107,3\,ms\\
+K2 X25519MLKEM768 & 7.680 & 5.862 & \textbf{6.060} & 6.045 & 6.076 & 55,3 / 107,7\,ms\\\bottomrule
+\end{tabular}\end{table}
+
+\begin{figure}[H]\centering
+\begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{fig_s1_threshold.pdf}\caption{Tỉ lệ bị chặn, bước \B{16}.}\label{fig:thr}\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{fig_s1_bytes.pdf}\caption{Byte server gửi trước khi bị chặn.}\end{subfigure}
+\caption{S1: ngưỡng là một dải khoảng \B{16} (GREASE), và byte server gửi trước khi chờ phẳng đúng tại ngân sách \B{3.840} / \B{7.680}.}
+\end{figure}
+
+Các điểm chính:
+\begin{itemize}
+\item Hybrid ML-KEM nâng ngưỡng thêm \textbf{\B{2.618}} (+76\%), không phải gấp đôi.
+\item Chuỗi ECDSA (\B{1.033}) nằm rất xa dưới ngưỡng. ML-DSA-44 (\B{10.572}) và ML-DSA-65 (\B{14.519}) vượt ngưỡng với cả K1 và K2.
+\item \textbf{Giới hạn cứng:} client quic-go từ chối dữ liệu Handshake vượt \B{16.384} (\texttt{MaxCryptoStreamOffset}, lỗi \texttt{CRYPTO\_BUFFER\_EXCEEDED}), nên mọi chuỗi có $A > \B{16.224}$, kể cả ML-DSA-87 thật, \textbf{không bắt tay được}, có hay không có giới hạn 3×.
+\item Chi phí tối đa là 1 RTT: gói Handshake đầu tiên của client xác thực địa chỉ, sau đó chỉ cửa sổ nghẽn (\(32 \times 1280 \approx \B{40.000}\)) giới hạn server.
+\end{itemize}
+
+\section{Kết quả RQ2: cái giá trên mạng xấu}
+\subsection{RTT cao (S2, S2-sweep)}
+Ở RTT 20 và \ms{100}, chuỗi ML-DSA tốn đúng thêm 1 RTT (+\ms{20}, +\ms{100}). Ở \ms{300}, chi phí phụ thuộc kích thước (Bảng~\ref{tab:s2}). S2-sweep quét $A$ từ 1 đến \B{16.000} ở \ms{300} như một kiểm chứng ngoài mẫu, vì mô hình top-up được viết trước khi có dữ liệu này. Kết quả có đúng ba bậc dự đoán (Hình~\ref{fig:sweep}); trong vùng tuỳ cuộc đua PTO, 71\% số handshake xong sớm.
+
+\begin{table}[H]\centering\small
+\caption{S2: chi phí trung vị của giới hạn 3× (server − đối chứng).}\label{tab:s2}
+\begin{tabular}{llrrr}\toprule
+Chuỗi & K & RTT \ms{20} & \ms{100} & \ms{300}\\\midrule
+ECDSA & K1, K2 & $\approx 0$ & $\approx 0$ & $\approx 0$\\
+ML-DSA-44 & K1 & +20 & +102 & +301 (8/20 lần: +200)\\
+ML-DSA-44 & K2 & +21 & +103 & \textbf{+199} (20/20)\\
+ML-DSA-65 & K1 / K2 & +21 / +19 & +99 & +302\\\bottomrule
+\end{tabular}\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{fig_s2_sweep300.pdf}
+\caption{S2-sweep ở RTT \ms{300}: thời gian handshake (theo số RTT) bám đúng ba bậc của mô hình: 1 RTT, 1 RTT + \ms{200}, 2 RTT.}\label{fig:sweep}
+\end{figure}
+
+\subsection{Mất gói (S3, 500 lần/điểm)}
+\begin{table}[H]\centering\small
+\caption{S3, RTT \ms{100}: chuỗi ML-DSA với server 3×; khoảng giá trị bao các tổ hợp ML-DSA-44/65 × K1/K2 (ms). Bảng đầy đủ kèm CI: \texttt{results/final/tables.md}.}\label{tab:s3}
+\begin{tabular}{lrrrrr}\toprule
+Mất gói & Trung vị & p95 & p95 đối chứng & Chi phí trung vị & Chi phí trung bình\\\midrule
+0\% & 205--207 & 209--210 & 107--108 & +100 … +102 & +100 … +102\\
+1\% & 205--207 & 307--322 & 206--220 & +100 … +102 & +93 … +111\\
+3\% & 206--207 & 425--521 & 358--411 & +101 … +102 & +81 … +120\\
+5\% & 207--221 & 512--643 & 408--514 & +14 … +114 & +90 … +140\\\bottomrule
+\end{tabular}\end{table}
+
+\begin{itemize}
+\item \textbf{Trung vị:} chi phí đúng 1 RTT trong 15/16 ô. Ngoại lệ là K2 + ML-DSA-65 ở 5\% (+\ms{14}), nơi chính server đối chứng đã cần 2 RTT trong hơn một nửa số lần, nên RTT thêm trùng vào RTT khôi phục.
+\item \textbf{Trung bình:} chi phí 81--\ms{140}, quanh 1 RTT. Mất gói không xoá được RTT thêm cũng không nhân nó lên (Hình~\ref{fig:decomp}).
+\item \textbf{p95:} giới hạn 3× đẩy p95 lên thêm khoảng 1--2 RTT. Khoảng tin cậy của p95 vẫn rộng (thường ±50--\ms{150}).
+\item \textbf{Server điếc:} tỉ lệ handshake bị chặn quá 1,5 RTT là 1,9 / 5,4 / 8,8\% ở 1 / 3 / 5\% mất gói, so với 2,0 / 5,9 / 9,75\% của mô hình, đều nằm trong khoảng tin cậy 95\% (Hình~\ref{fig:stall}). Mỗi lần như vậy handshake mất khoảng \ms{515} (\(\approx 5\) RTT) thay vì \ms{206}.
+\item K2 nhạy với mất gói hơn K1 ngay cả khi không có 3×: ClientHello cần 2 datagram và chuyến bay server lớn hơn.
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{fig_s3_decomp.pdf}
+\caption{S3: thời gian trung bình = 1 RTT + khôi phục mất gói (đối chứng − 1 RTT) + phần do giới hạn 3× (server − đối chứng). Đây là chỉ số ``RTT phát sinh do 3× hay do truyền lại'' của đề xuất.}\label{fig:decomp}
+\end{figure}
+
+\begin{figure}[H]\centering
+\begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{fig_s3_stall.pdf}\caption{Tỉ lệ server điếc: đo so với mô hình.}\label{fig:stall}\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{fig_model_check.pdf}\caption{Mô hình so với thực đo: 201 ô bắt tay được (8 ô bị từ chối không vẽ).}\label{fig:check}\end{subfigure}
+\caption{Kiểm chứng mô hình.}
+\end{figure}
+
+\section{Mô hình so với thực đo}
+Ở các điều kiện không mất gói, mô hình khớp \textbf{209/209 ô} (S1 129, S2 18, S2-sweep 62; bỏ các ô cách ngưỡng $\le \B{32}$, nơi GREASE quyết định), tính cả 8 ô có chuỗi bị quic-go từ chối đúng như dự đoán (Hình~\ref{fig:check}). Số đo luôn cao hơn mô hình khoảng 2--\ms{3} mỗi round trip (thời gian xử lý). Mô hình còn dự đoán tổng byte chuyến bay CRYPTO của server; số đo lớn hơn đúng một hằng số khoảng \B{92} (gói chỉ có ACK và gói 1-RTT). Chênh lệch giữa mô hình của đề xuất và số đo (\B{-91} / \B{-198}) đến từ ba nguồn: datagram client \B{1.280} thay vì \B{1.200}, overhead gói QUIC, và ServerHello lai không gộp được với gói Handshake.
+
+\begin{table}[H]\centering\small
+\caption{Kiểm tra giả thuyết của đề xuất (§8).}\label{tab:hyp}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.34\linewidth}X}\toprule
+Giả thuyết & Kết quả\\\midrule
+Chứng chỉ ECDSA hiện tại nằm dưới ngưỡng & \textbf{Đúng.} \B{1.033} so với ngưỡng \B{3.442}; không tốn thêm ở mọi RTT và mức mất gói.\\\addlinespace
+Chuỗi ML-DSA vượt ngưỡng và tốn thêm ít nhất 1 RTT & \textbf{Đúng một phần.} Luôn vượt với K1 và K2, tốn đúng 1 RTT khi RTT $\le$ \ms{200}; ở \ms{300} có thể chỉ tốn \ms{200}. ML-DSA-87 không bắt tay được.\\\addlinespace
+ClientHello lai đẩy ngưỡng lên khoảng gấp đôi nhưng không đủ cho ML-DSA-65 & \textbf{Sai về mức độ, đúng về kết luận (và mạnh hơn).} Ngưỡng chỉ tăng 76\%; không đủ cho ML-DSA-65, cũng không đủ cho ML-DSA-44.\\\bottomrule
+\end{tabularx}\end{table}
+
+\section{Thảo luận}
+\subsection{Khuyến nghị cấu hình}
+\begin{enumerate}
+\item \textbf{Ngân sách chứng chỉ.} Để giữ handshake 1 RTT với quic-go, giữ Certificate + CertificateVerify dưới khoảng \B{3.400} cho client X25519 và \B{6.000} cho client lai (chừa vài chục byte cho GREASE và cho EncryptedExtensions lớn hơn, ví dụ khi có thêm ALPN hoặc transport parameter). Với stack khác, tính lại bằng \texttt{analysis/model.py} theo kích thước datagram Initial của client và ServerHello.
+\item \textbf{Chuỗi ECDSA hiện tại} còn rất nhiều dư địa; không cần thay đổi.
+\item \textbf{Chuỗi ML-DSA không vừa ngưỡng ở bất kỳ cấu hình nào đã đo.} Ngay cả khi bỏ chứng chỉ trung gian, chỉ gửi leaf ML-DSA-44, $A \approx \B{6.535}$ (tính từ Bảng~\ref{tab:chains}), vẫn vượt ngưỡng K2 khoảng \B{475}. Nén chứng chỉ (RFC 8879~\cite{rfc8879}) ít hiệu quả với khoá và chữ ký ML-DSA vì chúng gần như ngẫu nhiên; điều này chưa được đo trong đề tài. Người vận hành nên dự tính \textbf{thêm 1 RTT} cho lần kết nối đầu tiên với chứng chỉ PQ.
+\item \textbf{Token xác thực địa chỉ.} Theo RFC 9000 §8.1.3, client trình một token hợp lệ (cấp qua khung NEW\_TOKEN ở kết nối trước) được xác thực ngay và không bị giới hạn 3×. Cấp NEW\_TOKEN giúp client quay lại tránh được RTT thêm. Đề tài chưa đo hiệu ứng này.
+\item \textbf{Cho nhà phát triển QUIC stack:} nâng giới hạn 16\,KiB dữ liệu CRYPTO của quic-go để chuỗi ML-DSA-87 bắt tay được; và cân nhắc không dùng ngân sách vừa mở khoá để gửi lại Initial khi PTO của server hết hạn trong lúc bị chặn (ở RTT \ms{300} việc này làm mất \B{2.560} ngân sách và khiến K1 + ML-DSA-44 tốn thêm \ms{100} trong 12/20 lần).
+\end{enumerate}
+
+\subsection{Hạn chế}
+\begin{itemize}
+\item Chỉ một QUIC stack (quic-go v0.65.0). Các hằng số như kích thước datagram Initial, RTT ban đầu và cách gộp gói khác nhau giữa các stack; mô hình có tham số cho chúng nhưng chưa được kiểm chứng trên stack khác.
+\item netem tạo mất gói độc lập, không có burst; Internet thật có mất gói theo cụm và RTT dao động.
+\item Chứng chỉ đệm có cùng số byte với chuỗi thật nhưng không có chi phí CPU của ML-DSA; đề tài không đo chi phí tính toán.
+\item Máy ảo gây nhiễu lập lịch: khoảng 1,7\% handshake chậm thêm 20--\ms{150} ngay cả với server đối chứng; vì vậy đề tài báo cáo trung vị và khoảng tin cậy, và p95 cần được đọc kèm khoảng tin cậy.
+\end{itemize}
+
+\subsection{Hướng mở rộng}
+Đo với stack khác (aioquic, quiche, MsQuic) và trình duyệt thật; đo hiệu ứng của NEW\_TOKEN và Retry; đo nén chứng chỉ và các đề xuất rút gọn chuỗi trên chuỗi ML-DSA thật; mất gói theo cụm; tấn công DoS lợi dụng chứng chỉ lớn.
+
+\section{Kết luận}
+Ngưỡng 3× của QUIC là \B{3.442} (X25519) và \B{6.060} (X25519MLKEM768) byte Certificate + CertificateVerify với quic-go, dự đoán được tới từng byte bằng một mô hình đóng gói đơn giản. ClientHello lai nới ngưỡng thêm 76\%, không đủ cho bất kỳ chuỗi ML-DSA nào: mọi chuỗi ML-DSA tốn thêm 1 RTT (\ms{200} ở RTT \ms{300} nhờ gói thăm dò của client), và ML-DSA-87 không bắt tay được. Dưới mất gói, chi phí trung vị vẫn là 1 RTT, nhưng server bị chặn trở nên phụ thuộc vào một datagram của client, làm phần đuôi tệ đi thêm 1--2 RTT. Mã nguồn, dữ liệu tóm tắt và các bảng cuối nằm trong repository; toàn bộ thí nghiệm chạy lại bằng \texttt{make reproduce}.
+
+\begin{thebibliography}{99}\small
+\bibitem{rfc9000} J. Iyengar, M. Thomson (eds.). \emph{RFC 9000 -- QUIC: A UDP-Based Multiplexed and Secure Transport}. IETF, 2021.
+\bibitem{rfc9001} M. Thomson, S. Turner (eds.). \emph{RFC 9001 -- Using TLS to Secure QUIC}. IETF, 2021.
+\bibitem{rfc9002} J. Iyengar, I. Swett (eds.). \emph{RFC 9002 -- QUIC Loss Detection and Congestion Control}. IETF, 2021.
+\bibitem{rfc8879} A. Ghedini, V. Vasiliev. \emph{RFC 8879 -- TLS Certificate Compression}. IETF, 2020.
+\bibitem{fips203} NIST. \emph{FIPS 203 -- Module-Lattice-Based Key-Encapsulation Mechanism Standard}. 2024.
+\bibitem{fips204} NIST. \emph{FIPS 204 -- Module-Lattice-Based Digital Signature Standard}. 2024.
+\bibitem{ecdhemlkem} IETF. \emph{draft-ietf-tls-ecdhe-mlkem -- Post-quantum hybrid ECDHE-MLKEM Key Agreement for TLS 1.3}.
+\bibitem{nawrocki} M. Nawrocki, P. Fotouhi Tehrani, R. Hiesgen, J. Mücke, T. C. Schmidt, M. Wählisch. On the Interplay between TLS Certificates and QUIC Performance. \emph{ACM CoNEXT 2022}, pp. 204--213.
+\bibitem{kempf} M. Kempf, N. Gauder, B. Jaeger, J. Zirngibl, G. Carle. A Quantum of QUIC: Dissecting Cryptography with Post-Quantum Insights. \emph{IFIP Networking 2024}, pp. 195--203.
+\bibitem{sikeridis} D. Sikeridis, P. Kampanakis, M. Devetsikiotis. Post-Quantum Authentication in TLS 1.3: A Performance Study. \emph{NDSS 2020}.
+\bibitem{westerbaan} B. Westerbaan. Sizing Up Post-Quantum Signatures. Cloudflare Blog, 11/2021.
+\end{thebibliography}
+\end{document}

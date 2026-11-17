@@ -132,7 +132,9 @@ def fig_bytes(df, out):
 def save(fig, stem: Path):
     fig.tight_layout()
     for ext in ("png", "pdf"):
-        fig.savefig(stem.with_suffix(f".{ext}"), dpi=200, bbox_inches="tight")
+        # no timestamps in the files, so a rerun on the same data gives identical figures
+        meta = {"CreationDate": None} if ext == "pdf" else {"Software": None}
+        fig.savefig(stem.with_suffix(f".{ext}"), dpi=200, bbox_inches="tight", metadata=meta)
     plt.close(fig)
     print("wrote", stem.with_suffix(".png"))
 
