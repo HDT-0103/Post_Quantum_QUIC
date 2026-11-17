@@ -1,123 +1,124 @@
 # When Certificates Outgrow the Budget
 
-Ảnh hưởng của kích thước chứng chỉ hậu lượng tử đến độ trễ handshake QUIC dưới giới hạn chống
-khuếch đại 3× (RFC 9000 §8.1). Đề tài bonus môn Mạng máy tính nâng cao (CSC11004).
+How post-quantum certificate size affects QUIC handshake latency under the 3× anti-amplification
+limit (RFC 9000 §8.1). Bonus project for Advanced Computer Networks (CSC11004).
 
-| Sản phẩm | Ở đâu |
+| Deliverable | Where |
 |---|---|
-| Báo cáo (PDF, 9 trang) | [report/report.pdf](report/report.pdf), nguồn [report/report.tex](report/report.tex) |
-| Slide (PDF, 17 trang) | [report/slides.pdf](report/slides.pdf), nguồn [report/slides.tex](report/slides.tex) |
-| Bảng kết quả cuối (kèm CI 95%) | [results/final/tables.md](results/final/tables.md), CSV trong `results/final/` |
-| Đồ thị | `results/figures/*.{png,pdf}` |
-| Đề xuất ban đầu | [docs/](docs/) |
-| Nhật ký từng tuần | [docs/nhat-ky.md](docs/nhat-ky.md) |
+| Report (PDF, 9 pages) | [report/report.pdf](report/report.pdf), source [report/report.tex](report/report.tex) |
+| Slides (PDF, 17 pages) | [report/slides.pdf](report/slides.pdf), source [report/slides.tex](report/slides.tex) |
+| Final results tables (with 95% CIs) | [results/final/tables.md](results/final/tables.md), CSVs in `results/final/` |
+| Figures | `results/figures/*.{png,pdf}` |
+| Original proposal | [docs/proposal.md](docs/proposal.md) (English), [docs/proposal-vi.pdf](docs/proposal-vi.pdf) (Vietnamese original) |
+| Weekly log | [docs/weekly-log.md](docs/weekly-log.md) |
 
-## Kết quả chính
+## Key results
 
-Đo trên 27.700 handshake (quic-go v0.65.0, hai network namespace + `tc netem`), với chuỗi ECDSA có
-đệm và chuỗi ML-DSA thật. $A$ = byte Certificate + CertificateVerify.
+Measured over 27,700 handshakes (quic-go v0.65.0, two network namespaces + `tc netem`), with padded
+ECDSA chains and real ML-DSA chains. $A$ = Certificate + CertificateVerify bytes.
 
 | | K1 X25519 | K2 X25519MLKEM768 |
 |---|---:|---:|
-| Ngân sách 3× (client đệm datagram lên 1.280 B) | 3.840 B | 7.680 B |
-| **Ngưỡng 1 RTT, mô hình** | **3.442 B** | **6.060 B** |
-| Ngưỡng đo được (1 RTT cuối → 2 RTT đầu) | 3.426 → 3.456 B | 6.045 → 6.076 B |
-| Mô hình của đề xuất (để so sánh) | 3.350 B | 5.862 B |
+| 3× budget (client pads datagrams to 1,280 B) | 3,840 B | 7,680 B |
+| **1-RTT threshold, model** | **3,442 B** | **6,060 B** |
+| Measured threshold (last 1 RTT → first 2 RTT) | 3,426 → 3,456 B | 6,045 → 6,076 B |
+| Proposal's model (for comparison) | 3,350 B | 5,862 B |
 
-- **RQ1:** ClientHello lai làm ngân sách tăng gấp đôi nhưng ngưỡng chỉ tăng 76%, vì ServerHello lai
-  lớn thêm 1.088 B và không gộp được vào datagram đầu.
-  - Chuỗi ECDSA (1.033 B) nằm xa dưới ngưỡng.
-  - ML-DSA-44 (10.572 B) và ML-DSA-65 (14.519 B) vượt ngưỡng với cả K1 lẫn K2.
-  - ML-DSA-87 (19.753 B) không bắt tay được, vì quic-go từ chối dữ liệu CRYPTO vượt 16 KiB.
-- **RQ2, RTT cao:** khi vượt ngưỡng, handshake tốn đúng thêm 1 RTT nếu RTT ≤ 200 ms. Ở 300 ms chỉ tốn
-  thêm 200 ms, vì PTO đầu tiên của client (200 ms) gửi lại Initial và vô tình nạp thêm ngân sách.
-- **RQ2, mất gói:** ở RTT 100 ms với mất gói 1–5%, chi phí trung vị vẫn là 1 RTT (15/16 ô) và trung
-  bình 81–140 ms.
-  - Server bị chặn không truyền lại được, nên khi mất datagram ServerHello hoặc ACK của client, nó
-    "điếc" tới khi PTO của client hết hạn.
-  - Điều này xảy ra ở 1,9 / 5,4 / 8,8% số handshake (mô hình: 1 − (1 − p)²) và làm p95 tăng thêm
-    1–2 RTT.
-- **Mô hình** ([analysis/model.py](analysis/model.py)) khớp 209/209 ô thí nghiệm không mất gói, kể cả
-  thí nghiệm kiểm chứng ngoài mẫu ở RTT 300 ms.
+- **RQ1:** the hybrid ClientHello doubles the budget but the threshold rises only 76%, because the
+  hybrid ServerHello is 1,088 B larger and no longer fits in the first datagram.
+  - The ECDSA chain (1,033 B) is far below the threshold.
+  - ML-DSA-44 (10,572 B) and ML-DSA-65 (14,519 B) exceed the threshold with both K1 and K2.
+  - ML-DSA-87 (19,753 B) cannot complete a handshake, because quic-go rejects more than 16 KiB of
+    CRYPTO data.
+- **RQ2, high RTT:** above the threshold, the handshake costs exactly one extra RTT when RTT ≤ 200 ms.
+  At 300 ms it costs only 200 ms more, because the client's first PTO (200 ms) resends the Initial
+  and incidentally tops up the budget.
+- **RQ2, loss:** at 100 ms RTT with 1–5% loss, the median cost is still 1 RTT (15/16 cells) and the
+  mean cost is 81–140 ms.
+  - A blocked server cannot retransmit, so when the ServerHello datagram or the client's ACK is
+    lost, it stays "deaf" until the client's PTO expires.
+  - This happens in 1.9 / 5.4 / 8.8% of handshakes (model: 1 − (1 − p)²) and adds 1–2 RTT to the p95.
+- **The model** ([analysis/model.py](analysis/model.py)) matches 209/209 no-loss cells, including
+  the out-of-sample check at 300 ms RTT.
 
-## Chạy lại
+## Reproducing
 
-Cần một Mac (hoặc Linux) để phát triển và một VM Linux để đo (`ip netns`, `tc netem`). Các lệnh dưới
-chạy trên Mac; mọi thao tác trong VM đi qua ssh.
+You need a Mac (or Linux) for development and a Linux VM for measurements (`ip netns`, `tc netem`).
+The commands below run on the Mac; everything in the VM goes over ssh.
 
-| Lệnh | Việc | Thời gian |
+| Command | What it does | Time |
 |---|---|---|
-| `make verify` | kiểm tra testbed: độ trễ/mất gói netem, iperf3, handshake 1/2 RTT, pcap thấy tường 3× | 2 phút |
-| `make campaigns` | chạy S1, S2, S2-sweep, S3, S3b trong VM, parse qlog, kéo kết quả về | khoảng 3 giờ |
-| `make analyze` | đồ thị, bảng tóm tắt, bảng cuối kèm CI, kiểm tra mô hình | 3 phút |
-| `make report` | `report/report.pdf` và `report/slides.pdf` (cần xelatex) | 1 phút |
-| `make demo` | demo trực tiếp trong VM (`RTT=300` để thấy hiệu ứng nạp ngân sách) | 1 phút |
-| **`make reproduce`** | tất cả các bước trên, từ kiểm tra testbed tới PDF | khoảng 3 giờ |
+| `make verify` | testbed checks: netem delay/loss, iperf3, 1/2-RTT handshakes, pcap shows the 3× wall | 2 min |
+| `make campaigns` | runs S1, S2, S2-sweep, S3, S3b in the VM, parses qlogs, fetches results | about 3 h |
+| `make analyze` | figures, summary tables, final tables with CIs, model check | 3 min |
+| `make report` | `report/report.pdf` and `report/slides.pdf` (needs xelatex) | 1 min |
+| `make demo` | live demo in the VM (`RTT=300` shows the budget top-up) | 1 min |
+| **`make reproduce`** | all of the above, from testbed checks to PDFs | about 3 h |
 
-Chạy một phần: `make campaigns CAMPAIGNS="S2 S3"`. Đổi VM: `make verify VM_HOST=user@<ip>`.
+Partial run: `make campaigns CAMPAIGNS="S2 S3"`. Different VM: `make verify VM_HOST=user@<ip>`.
 
-### Setup lần đầu
+### First-time setup
 
-**1. Trong VM Kali** (một lần, cần mật khẩu sudo): bật SSH và cho phép khoá của Mac.
+**1. In the Kali VM** (once, needs the sudo password): enable SSH and authorize the Mac's key.
 
 ```bash
 sudo systemctl enable --now ssh
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
-echo '<nội dung ~/.ssh/id_ed25519.pub của Mac>' >> ~/.ssh/authorized_keys
+echo '<contents of the Mac's ~/.ssh/id_ed25519.pub>' >> ~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
 ```
 
-**2. Trên Mac:**
+**2. On the Mac:**
 
 ```bash
-make sync        # rsync repo sang ~/pqquic trong VM
-make provision   # apt (iperf3, tcpdump, tshark, ...), Go 1.27.3 có kiểm sha256, venv Python, sysctl
-make verify      # chạy toàn bộ kiểm tra, log về results/verify/
+make sync        # rsync the repo to ~/pqquic in the VM
+make provision   # apt (iperf3, tcpdump, tshark, ...), Go 1.27.3 with sha256 check, Python venv, sysctl
+make verify      # run all checks, log to results/verify/
 ```
 
-- `VM_HOST` mặc định là `chriss@192.168.125.131`. IP hiện tại của VM lấy bằng
-  `vmrun getGuestIPAddress "<file .vmx>"`.
-- Shell đăng nhập của VM là fish, nên Makefile gọi mọi lệnh từ xa qua `bash -lc`.
-- Dependency Go được vendor (`vendor/`), vì DNS của VMware NAT trả về gói tin lỗi định dạng mà bộ
-  phân giải của Go từ chối; nhờ vậy VM build được mà không cần mạng. Sau khi đổi dependency, chạy lại
-  `go mod vendor` rồi `make sync`.
-- Kết quả được tạo trong VM. `make fetch` kéo `results/` về Mac (trừ qlog, vốn ở lại VM). `make sync`
-  không ghi đè `results/` trong VM.
+- `VM_HOST` defaults to `chriss@192.168.125.131`. Get the VM's current IP with
+  `vmrun getGuestIPAddress "<.vmx file>"`.
+- The VM's login shell is fish, so the Makefile runs every remote command through `bash -lc`.
+- Go dependencies are vendored (`vendor/`) because VMware NAT's DNS returns malformed packets that
+  Go's resolver rejects; this way the VM builds without network access. After changing
+  dependencies, run `go mod vendor` and then `make sync`.
+- Results are produced in the VM. `make fetch` pulls `results/` to the Mac (except qlogs, which stay
+  in the VM). `make sync` does not overwrite `results/` in the VM.
 
-## Cấu trúc
+## Layout
 
 ```
-cmd/certgen       chuỗi ECDSA root -> intermediate -> leaf; leaf có extension đệm, -target-auth N
-cmd/server        server quic-go tối giản (QLOGDIR=... để ghi qlog); bin/server-noamp = bản tắt 3×
-cmd/client        client quic-go: -group x25519 (K1) | mlkem (K2), in 1 dòng JSON mỗi handshake
-internal/certgen  tạo chứng chỉ và tính kích thước thông điệp TLS
-runner/sweep.py   chạy một kịch bản (S1, S2, S2-sweep, S3) trong testbed, xáo trộn thứ tự
+cmd/certgen       ECDSA chain root -> intermediate -> leaf; leaf has a padding extension, -target-auth N
+cmd/server        minimal quic-go server (QLOGDIR=... writes qlogs); bin/server-noamp = 3x limit off
+cmd/client        quic-go client: -group x25519 (K1) | mlkem (K2), prints one JSON line per handshake
+internal/certgen  certificate generation and TLS message size accounting
+runner/sweep.py   runs one scenario (S1, S2, S2-sweep, S3) in the testbed, in shuffled order
 analysis/
-  parse_qlog.py   qlog -> handshakes.csv (ngân sách, byte trước khi bị chặn, thời gian chặn, PTO, mất gói)
-  model.py        mô hình: ngưỡng, phân rã byte, nạp ngân sách bởi PTO, xác suất server "điếc"
-  plot_s1.py      đồ thị và tóm tắt S1
-  plot_s23.py     đồ thị và tóm tắt S2, S3
-  final.py        bảng cuối kèm CI 95%, kiểm tra mô hình, đồ thị cuối
+  parse_qlog.py   qlog -> handshakes.csv (budget, bytes before blocking, blocked time, PTO, loss)
+  model.py        model: thresholds, byte breakdown, PTO budget top-up, "deaf server" probability
+  plot_s1.py      S1 figures and summary
+  plot_s23.py     S2, S3 figures and summaries
+  final.py        final tables with 95% CIs, model check, final figures
 scripts/
-  provision_kali.sh  cài đặt VM một lần       netns.sh / netem.sh   testbed
-  verify_testbed.sh  kiểm tra testbed         build.sh              build cả server-noamp
-  run_campaigns.sh   mọi kịch bản             demo.sh               demo trực tiếp
-  mldsa_chains.sh    chuỗi ML-DSA thật        amp_check.py, record_env.sh
-report/           báo cáo và slide (LaTeX + PDF)
-results/          tóm tắt, bảng cuối, đồ thị, log; results/raw/ (dữ liệu thô) không đưa vào git
-docs/             đề xuất, nhật ký
+  provision_kali.sh  one-time VM setup        netns.sh / netem.sh   testbed
+  verify_testbed.sh  testbed checks           build.sh              also builds server-noamp
+  run_campaigns.sh   all scenarios            demo.sh               live demo
+  mldsa_chains.sh    real ML-DSA chains       amp_check.py, record_env.sh
+report/           report and slides (LaTeX + PDF)
+results/          summaries, final tables, figures, logs; results/raw/ (raw data) is not in git
+docs/             proposal, weekly log
 ```
 
-## Môi trường đã dùng
+## Environment used
 
-Các biến được cố định:
-- quic-go **v0.65.0** (vendored), Go **1.27.3** (`toolchain` trong go.mod);
-- Kali Rolling, kernel 6.18.9, trong VMware Fusion (4 vCPU, 8 GB);
-- GSO tắt (`QUIC_GO_DISABLE_GSO=true`) và offload veth tắt, để netem xử lý từng gói;
-- session ticket và 0-RTT tắt, để mọi lần đo đều là full handshake.
+Fixed variables:
+- quic-go **v0.65.0** (vendored), Go **1.27.3** (`toolchain` in go.mod);
+- Kali Rolling, kernel 6.18.9, in VMware Fusion (4 vCPU, 8 GB);
+- GSO off (`QUIC_GO_DISABLE_GSO=true`) and veth offloads off, so netem handles each packet;
+- session tickets and 0-RTT off, so every measurement is a full handshake.
 
-Chuỗi ML-DSA thật được tạo bằng OpenSSL 3.6 trên Mac (`make real-sizes`).
+Real ML-DSA chains were generated with OpenSSL 3.6 on the Mac (`make real-sizes`).
 
-**Dọn dẹp khi kết thúc:** VM lab cho phép `chriss` dùng sudo không mật khẩu
-(`/etc/sudoers.d/90-pqquic`); xoá file này khi xong project. Snapshot `pre-pqquic-provision` của VM
-được chụp trước khi provisioning, dùng để quay lại nếu cần.
+**Cleanup at the end:** the lab VM lets `chriss` use sudo without a password
+(`/etc/sudoers.d/90-pqquic`); delete this file when the project is over. The VM snapshot
+`pre-pqquic-provision` was taken before provisioning and can be used to roll back.
