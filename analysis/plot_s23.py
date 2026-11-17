@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Figures and summary tables for S2 (RTT) and S3 (loss)  -> RQ2.
 
-usage: python analysis/plot_s23.py --s2 results/raw/S2 --s3 results/raw/S3 [--out results/figures]
+usage: python analysis/plot_s23.py --s2 results/raw/S2 --s3 results/raw/S3 [results/raw/S3b ...] [--out results/figures]
+(several --s3 campaigns are pooled: S3b adds 400 runs per point to S3's 100)
 
 Both campaigns run every condition against the normal server (3x limit) and the
 control server with the limit disabled (server-noamp). The cost of the limit is
@@ -30,8 +31,8 @@ SERVER_LS = {"server": "-", "server-noamp": "--"}
 rng = np.random.default_rng(1)
 
 
-def load(campaign: Path) -> pd.DataFrame:
-    df = pd.read_csv(campaign / "handshakes.csv")
+def load(*campaigns: Path) -> pd.DataFrame:
+    df = pd.concat([pd.read_csv(c / "handshakes.csv") for c in campaigns], ignore_index=True)
     df = df[~df.warmup].copy()
     sizes = pd.read_csv(REPO / "results/real_chains/real_chain_sizes.csv")
     df["chain"] = df.auth_target.map(dict(zip(sizes.auth_bytes, sizes.alg)))
@@ -200,7 +201,7 @@ def fig_s3_cdf(df: pd.DataFrame, out: Path, chain: str = "ML-DSA-44"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--s2", type=Path)
-    ap.add_argument("--s3", type=Path)
+    ap.add_argument("--s3", type=Path, nargs="+")
     ap.add_argument("--out", type=Path, default=REPO / "results/figures")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -216,7 +217,7 @@ def main():
         print("S2\n" + s[["netem_rtt_ms", "ping_rtt_ms", "median_rtts", "ctl_median_rtts", *cols]]
               .round(2).to_string(index=False))
     if a.s3:
-        df = load(a.s3)
+        df = load(*a.s3)
         s = summarize(df, "loss_pct")
         s.to_csv(REPO / "results/S3_summary.csv", index=False)
         fig_s3_loss(s, a.out)

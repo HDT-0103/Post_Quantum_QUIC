@@ -98,6 +98,101 @@ def server_datagrams(auth_bytes: int, group: str, ee: int = ENCRYPTED_EXTENSIONS
     return 1 + math.ceil(rest / HS_PAYLOAD)
 
 
+def server_bytes(auth_bytes: int, group: str, ee: int = ENCRYPTED_EXTENSIONS) -> int:
+    """UDP payload bytes of the server's whole handshake flight (Initial + Handshake).
+    The first datagram is always full (coalesced, or padded with the hybrid ServerHello);
+    every Handshake packet but the last is full."""
+    sh = SERVER_HELLO[group]
+    room = DATAGRAM - (sh + INIT_OVERHEAD)
+    first = room - (HS_OVERHEAD - 1) if room >= MIN_COALESCE else 0
+    rest = max(0, auth_bytes + ee + FINISHED - first)
+    full, last = divmod(rest, HS_PAYLOAD)
+    return DATAGRAM + full * DATAGRAM + (last + HS_OVERHEAD if last else 0)
+
+
+def waterfall(group: str, ee: int = ENCRYPTED_EXTENSIONS) -> list[tuple[str, int]]:
+    """Why the threshold sits where it does: steps from the proposal's budget to A*.
+    The steps add up exactly to predict(group).threshold."""
+    n_client = CLIENT_DATAGRAMS[group]
+    n_server = FACTOR * n_client
+    sh = SERVER_HELLO[group]
+    room = DATAGRAM - (sh + INIT_OVERHEAD)
+    coalesced = room >= MIN_COALESCE
+    n_hs = n_server - 1 + (1 if coalesced else 0)       # Handshake packets that fit
+    hs_overhead = n_hs * HS_OVERHEAD - (1 if coalesced else 0)
+    steps = [
+        ("Proposal budget (3 × 1200 B per client datagram)", FACTOR * MIN_INITIAL * n_client),
+        ("Client datagrams padded to 1280 B", FACTOR * (DATAGRAM - MIN_INITIAL) * n_client),
+        ("ServerHello", -sh),
+        ("EncryptedExtensions + Finished", -(ee + FINISHED)),
+        ("Initial packet header, AEAD tag, ACK", -INIT_OVERHEAD),
+        ("Handshake packet headers + AEAD tags", -hs_overhead),
+        ("Unused space in the first datagram", -(0 if coalesced else room)),
+    ]
+    assert sum(v for _, v in steps) == predict(group, ee).threshold
+    return steps
+
+
+# --- high RTT: the client's first probe timeout tops up the budget -----------------
+# Before it has an RTT sample, quic-go's PTO is 2 x DefaultInitialRTT = 200 ms
+# (internal/utils/rtt_stats.go), and on expiry it sends 2 probe packets
+# (sent_packet_handler.go: numProbesToSend += 2), each a padded 1280 B Initial datagram.
+# When RTT > 200 ms the probes leave before the server's reply arrives and reach the
+# server PTO + RTT/2 after the start, raising its budget by 3 x 2 x 1280 B.
+# The server's own PTO (armed when it sent its flight at RTT/2, also 200 ms) expires
+# at the same moment: if it fires first, the server spends 2 x 1280 B of the new budget
+# resending its Initial (ServerHello) - a race decided by microseconds.
+PTO_INIT_MS = 200.0
+PROBE_DATAGRAMS = 2
+TOPUP_ACK = 37             # the server ACKs the probes in a small Initial packet
+
+
+def handshake_rtts(auth_bytes: int, group: str, rtt_ms: float,
+                   ee: int = ENCRYPTED_EXTENSIONS) -> tuple[float, float] | None:
+    """Predicted handshake time in RTTs without loss, as (best, worst) over the
+    server-PTO race; None if quic-go rejects the chain (16 KiB crypto limit)."""
+    if auth_bytes > max_auth_bytes(ee):
+        return None
+    p = predict(group, ee)
+    if auth_bytes <= p.threshold:
+        return (1.0, 1.0)
+    if rtt_ms <= PTO_INIT_MS:
+        return (2.0, 2.0)
+    remaining = server_bytes(auth_bytes, group, ee) - p.budget
+    topup = FACTOR * PROBE_DATAGRAMS * DATAGRAM - TOPUP_ACK
+    early = 1 + PTO_INIT_MS / rtt_ms       # done one RTT/2 after the probes reach the server
+    best = early if remaining <= topup else 2.0
+    worst = early if remaining <= topup - PROBE_DATAGRAMS * DATAGRAM else 2.0
+    return (best, worst)
+
+
+def topup_thresholds(group: str, ee: int = ENCRYPTED_EXTENSIONS) -> tuple[int, int]:
+    """Largest A that still finishes early at high RTT: (server loses race, wins race)."""
+    out = []
+    for worst in (True, False):
+        a = predict(group, ee).threshold
+        while True:
+            r = handshake_rtts(a + 1, group, 1000.0, ee)
+            if r is None or (r[1] if worst else r[0]) == 2.0:
+                break
+            a += 1
+        out.append(a)
+    return tuple(out)
+
+
+# --- loss: a stalled server cannot even retransmit -----------------------------------
+def p_deaf_stall(loss: float) -> tuple[float, float]:
+    """Probability (per amplification-limited handshake) that the stall outlasts one
+    RTT because a datagram was lost, and the part that is specific to the 3x limit.
+    Two single datagrams decide it: the server datagram carrying the ServerHello
+    (without it the client cannot decrypt the rest and stays silent) and the client's
+    padded ACK datagram (the only thing that can unblock the server). Either loss
+    leaves both sides waiting for the client's PTO. Losing the ServerHello hurts the
+    control server too; losing the client's ACK only hurts a stalled server."""
+    q = 1 - loss
+    return 1 - q * q, loss
+
+
 if __name__ == "__main__":
     for g in ("x25519", "mlkem"):
         p = predict(g)
@@ -106,3 +201,9 @@ if __name__ == "__main__":
     k1, k2 = predict("x25519").threshold, predict("mlkem").threshold
     print(f"quic-go hard limit: A <= {max_auth_bytes()} B (16 KiB crypto stream)")
     print(f"hybrid shift: +{k2 - k1} B (naive: +{predict('mlkem').naive_threshold - predict('x25519').naive_threshold} B)")
+    for g in ("x25519", "mlkem"):
+        lose, win = topup_thresholds(g)
+        print(f"{g:7s} RTT > {PTO_INIT_MS:.0f} ms: finishes in 1 RTT + {PTO_INIT_MS:.0f} ms up to A = {lose} B "
+              f"(server loses PTO race) / {win} B (wins)")
+        for name, v in waterfall(g):
+            print(f"    {v:+6d}  {name}")

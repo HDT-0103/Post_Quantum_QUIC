@@ -78,6 +78,9 @@ def scenarios(args) -> list[Scenario]:
                         servers=["server", "server-noamp"])],
         "S3": [Scenario("S3", rep_sizes, [100], [0, 1, 3, 5], args.reps or 100, timeout="60s",
                         servers=["server", "server-noamp"])],
+        # Week 4: size sweep at 300 ms to test the model's probe top-up tiers
+        # (1 RTT / 1 RTT + 200 ms / race / 2 RTT, analysis/model.py handshake_rtts)
+        "S2-sweep": [Scenario("S2-sweep", kb_range(1000, 16000, 500), [300], [0], args.reps or 10)],
     }[args.scenario]
     if args.quick:  # a few points from each sub-scenario, for a smoke test
         for sc in s:
@@ -138,7 +141,7 @@ def run_client(group: str, certdir: Path, n: int, qlogdir: Path, timeout: str) -
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=["S1", "S2", "S3"])
+    ap.add_argument("scenario", choices=["S1", "S2", "S3", "S2-sweep"])
     ap.add_argument("--reps", type=int, default=0, help="override repetitions per point")
     ap.add_argument("--quick", action="store_true", help="subsample sizes (smoke test)")
     ap.add_argument("--out", type=Path, default=None)

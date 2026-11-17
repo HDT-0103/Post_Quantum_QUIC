@@ -1,0 +1,3 @@
+key exchange,proposal budget (B),real budget (B),naive threshold (B),refined threshold (B),measured: last 1 RTT (B),measured: first 2 RTT (B),refined error (B),naive error (B)
+K1 X25519,3600,3840,3350,3442,3426,3456,1,-91
+K2 X25519MLKEM768,7200,7680,5862,6060,6045,6076,0,-198

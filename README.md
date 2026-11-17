@@ -183,7 +183,7 @@ S2: RTT 20/100/300 ms, không mất gói, ×20 (720 handshake). S3: RTT 100 ms, 
   - Hiệu ứng này phụ thuộc cài đặt: RFC 9002 khuyến nghị RTT ban đầu 333 ms (PTO ≈ 1 s), khi đó
     không xảy ra ở 300 ms.
 
-**S3 — chi phí dưới mất gói** (RTT 100 ms; chi phí = server − đối chứng):
+**S3 — chi phí dưới mất gói** (RTT 100 ms; chi phí = server − đối chứng; số liệu 100 lần/điểm — Tuần 4 chạy thêm lên 500 lần/điểm và **thay thế** bảng này, xem mục Tuần 4):
 
 | Mất gói | ML-DSA-44 trung vị | ML-DSA-44 trung bình | ML-DSA-65 trung vị | ML-DSA-65 trung bình | ECDSA |
 |---|---:|---:|---:|---:|---:|
@@ -196,9 +196,9 @@ S2: RTT 20/100/300 ms, không mất gói, ×20 (720 handshake). S3: RTT 100 ms, 
 
 - Trung vị vẫn là +1 RTT tới 3% mất gói. Ở 5%, server đối chứng với K2 cũng cần ≥ 2 RTT trong
   khoảng 50–60% số lần (do phải khôi phục mất gói), nên RTT thêm do 3× trùng vào RTT khôi phục và
-  chi phí trung vị gần về 0.
-- Với ML-DSA-44, chi phí trung bình **giảm** khi mất gói tăng, vì chồng lấn với việc khôi phục mất
-  gói. Với ML-DSA-65 thì chi phí lại **tăng**, tới khoảng 140 ms ở 3%.
+  chi phí trung vị gần về 0. (Với 500 lần/điểm, điều này chỉ còn đúng cho K2 + ML-DSA-65.)
+- Với 100 lần/điểm, chi phí trung bình có vẻ giảm với ML-DSA-44 và tăng với ML-DSA-65. Với 500
+  lần/điểm (Tuần 4) xu hướng này không còn: chi phí trung bình dao động quanh 1 RTT (80–140 ms).
 - **Cơ chế làm phần đuôi tệ hơn:** server bị giới hạn 3× không được gửi gì, kể cả truyền lại, cho
   tới khi nhận thêm một datagram của client. Nếu datagram đó (ACK đệm 1.280 B của client) hoặc một
   phần chuyến đầu của server bị mất, server phải chờ PTO của client.
@@ -211,3 +211,116 @@ S2: RTT 20/100/300 ms, không mất gói, ×20 (720 handshake). S3: RTT 100 ms, 
   hơn, nên có nhiều gói hơn phải tới nơi.
 - p95 được ghi trong CSV nhưng không vẽ: với 100 lần chạy, nó chỉ dựa vào khoảng 5 handshake và nhảy
   theo từng bước PTO, nên CI rộng ±300 ms.
+
+## Tuần 4 — phân tích thống kê, mô hình so với số đo, đồ thị cuối
+
+Chạy lại (sau Tuần 3; S3b thêm 400 lần/điểm cho S3, S2-sweep kiểm chứng mô hình ở 300 ms):
+
+```bash
+ssh chriss@192.168.125.131 'bash -lc "cd pqquic && sudo python3 runner/sweep.py S3 --reps 400 --seed 2 --out results/raw/S3b && sudo python3 runner/sweep.py S2-sweep --out results/raw/S2-sweep && .venv/bin/python analysis/parse_qlog.py results/raw/S3b results/raw/S2-sweep"'
+for s in S3b S2-sweep; do rsync -az --exclude qlog chriss@192.168.125.131:pqquic/results/raw/$s/ results/raw/$s/; done
+python3 analysis/plot_s23.py --s2 results/raw/S2 --s3 results/raw/S3 results/raw/S3b
+python3 analysis/final.py      # bảng cuối: results/final/*.csv và results/final/tables.md
+python3 analysis/model.py      # các ngưỡng của mô hình
+```
+
+Tổng số handshake đã đo: S1 2.360, S2 720, S2-sweep 620, S3 + S3b 24.000 (500 lần/điểm). Ngoài các
+chuỗi > 16.224 B bị quic-go từ chối đúng như dự đoán, **không handshake nào thất bại**.
+Mọi trung vị, p95 và hiệu số đều kèm khoảng tin cậy 95% bootstrap (4.000 lần lấy mẫu lại);
+tỉ lệ dùng khoảng Wilson.
+
+### Mô hình đã mở rộng (`analysis/model.py`)
+
+1. **Ngưỡng 3× (RQ1).** Đồ thị `fig_model_waterfall` tách từng bước từ ngân sách của proposal
+   (3 × 1.200 B) xuống ngưỡng:
+
+   | Bước | K1 | K2 |
+   |---|---:|---:|
+   | Ngân sách theo proposal | 3.600 | 7.200 |
+   | Client đệm datagram lên 1.280 B | +240 | +480 |
+   | ServerHello | −90 | −1.178 |
+   | EncryptedExtensions + Finished | −160 | −160 |
+   | Header + tag AEAD + ACK của gói Initial | −41 | −41 |
+   | Header + tag AEAD của các gói Handshake | −107 | −180 |
+   | Chỗ trống trong datagram đầu (không gộp được) | 0 | −61 |
+   | **Ngưỡng A\* theo mô hình** | **3.442** | **6.060** |
+   | Ngưỡng đo được (1 RTT cuối → 2 RTT đầu) | 3.426 → 3.456 | 6.045 → 6.076 |
+
+   Sai số của mô hình chi tiết ≤ 1 B (so với tâm khoảng đo). Mô hình ngây thơ của proposal
+   (chỉ trừ thông điệp TLS, datagram 1.200 B, không tính overhead gói) lệch −91 B và −198 B.
+   Mô hình còn dự đoán tổng byte của chuyến bay CRYPTO phía server (`server_bytes`). Số đo trong S1 lớn
+   hơn đúng một hằng số khoảng +92 B; phần này là các gói chỉ có ACK và gói 1-RTT, không thuộc chuyến
+   bay CRYPTO.
+2. **RTT cao: probe của client nạp thêm ngân sách** (`handshake_rtts`, `topup_thresholds`). Khi
+   RTT > 200 ms (PTO ban đầu của quic-go), handshake vượt ngưỡng xong trong **1 RTT + 200 ms** thay vì
+   2 RTT, miễn là phần còn lại vừa với 3 × 2 × 1.280 B ngân sách mới.
+   - PTO của server hết hạn cùng lúc probe của client tới nơi. Nếu PTO thắng, server tiêu 2 × 1.280 B
+     để gửi lại Initial của chính nó.
+   - Kết quả: luôn xong sớm khi A ≤ 8.381 B (K1) / 10.999 B (K2); tuỳ cuộc đua khi A tới
+     10.869 B (K1) / 13.487 B (K2); vượt quá thì 2 RTT.
+3. **Mất gói: server bị chặn thì "điếc"** (`p_deaf_stall`). Hai datagram đơn lẻ quyết định việc chặn
+   kéo dài quá 1 RTT:
+   - datagram chứa ServerHello: thiếu nó, client không giải mã được phần còn lại và im lặng;
+   - datagram ACK đệm của client: thứ duy nhất mở khoá được server.
+
+   Mất một trong hai thì cả hai bên chờ PTO của client, nên P ≈ 1 − (1 − p)². Trong đó chỉ việc mất ACK
+   của client (xác suất p) là cái giá riêng của giới hạn 3×: server đối chứng đã gửi hết chuyến bay nên
+   không cần ACK đó. Phân loại từ qlog 71 lần chặn dài trong S3: 36 lần mất ServerHello, 35 lần mất ACK
+   của client.
+
+### Mô hình so với số đo
+
+- **Không mất gói** (`fig_model_check`, `results/final/model_check.csv`): mô hình khớp
+  **209/209** ô (S1 129, S2 18, S2-sweep 62; bỏ các ô cách ngưỡng ≤ 32 B, vì ở đó GREASE quyết định).
+  Tính cả 8 ô có chuỗi > 16.224 B bị từ chối đúng như dự đoán. Tiêu chí: trung vị nằm trong
+  0,15 RTT + 3 ms quanh một kết cục dự đoán. Số đo luôn cao hơn mô hình khoảng 2–3 ms mỗi round trip
+  (thời gian xử lý), nên ở RTT 20 ms tỉ số là 1,17 / 2,2 thay vì 1 / 2.
+- **S2-sweep, RTT 300 ms** (`fig_s2_sweep300`, 1–16 KB bước 500 B, ×10): đây là một kiểm chứng
+  ngoài mẫu, vì mô hình được viết trước khi có dữ liệu này. Kết quả có đúng ba bậc như dự đoán:
+  - 1 RTT tới 3.442 / 6.060 B;
+  - 1 RTT + 200 ms (1,67 RTT) tới 8.381 / 10.999 B;
+  - 2 RTT từ 10.869 / 13.487 B trở lên.
+
+  Trong vùng tuỳ cuộc đua PTO, 71% số handshake xong sớm; hai ô K1 (9.500 và 10.500 B) có trung vị
+  rơi vào giữa hai kết cục (1,85 RTT).
+- **Mất gói** (`fig_s3_stall`, `results/final/s3_stalls.csv`): tỉ lệ handshake bị chặn quá 1,5 RTT
+  (ML-DSA, 2.000 handshake/điểm):
+
+  | Mất gói | Đo được [CI 95%] | Mô hình 1 − (1 − p)² | Handshake bị chặn dài (trung vị) |
+  |---|---:|---:|---:|
+  | 1% | 1,9% [1,4; 2,6] | 2,0% | 513 ms |
+  | 3% | 5,4% [4,4; 6,4] | 5,9% | 514 ms |
+  | 5% | 8,8% [7,6; 10,1] | 9,75% | 515 ms |
+
+  Các handshake còn lại có trung vị 206–208 ms.
+
+### Kết quả RQ2 cuối cùng (S3, 500 lần/điểm, RTT 100 ms)
+
+Thời gian handshake (ms) của chuỗi ML-DSA với server 3×, khoảng giữa K1 và K2 (đầy đủ kèm CI:
+`results/final/tables.md`):
+
+| Mất gói | Trung vị | p95 | p95 đối chứng | Chi phí trung vị | Chi phí trung bình |
+|---|---:|---:|---:|---:|---:|
+| 0% | 205–207 | 209–210 | 107–108 | +100 … +102 | +100 … +102 |
+| 1% | 205–207 | 307–322 | 206–220 | +100 … +102 | +93 … +111 |
+| 3% | 206–207 | 425–521 | 358–411 | +101 … +102 | +81 … +120 |
+| 5% | 207–221 | 512–643 | 408–514 | +14 … +114 | +90 … +140 |
+
+- **Trung vị:** chi phí là đúng 1 RTT trong 15/16 ô. Ngoại lệ là K2 + ML-DSA-65 ở 5% (+14 ms):
+  ở đó chính server đối chứng cũng cần 2 RTT trong hơn một nửa số lần.
+- **Trung bình:** chi phí dao động quanh 1 RTT (81–140 ms). Mất gói vừa không xoá được RTT thêm (cái
+  chồng lấn với khôi phục mất gói), vừa không nhân nó lên. Phần cộng thêm lớn nhất là những lần server
+  "điếc" (≈ 5 RTT mỗi lần).
+- **p95:** giới hạn 3× đẩy p95 lên thêm khoảng 1–2 RTT ở 1–5% mất gói (chi phí p95 từ +14 tới
+  +216 ms, CI rộng; nhìn chung khoảng 100–200 ms).
+- `fig_s3_decomp` tách thời gian trung bình thành 1 RTT + phần khôi phục mất gói (đối chứng − 1 RTT)
+  + phần do 3× (server − đối chứng). Đây chính là chỉ số "số RTT phát sinh thêm do 3× hay do truyền
+  lại" mà proposal yêu cầu.
+
+### Kiểm tra giả thuyết của proposal (§8)
+
+| Giả thuyết | Kết quả |
+|---|---|
+| Chứng chỉ ECDSA hiện tại nằm dưới ngưỡng | **Đúng.** 1.033 B, rất xa ngưỡng 3.442 B; không tốn thêm gì ở mọi RTT và mọi mức mất gói |
+| Chuỗi ML-DSA vượt ngưỡng và tốn thêm ít nhất 1 RTT | **Đúng một phần.** Luôn vượt ngưỡng với cả K1 và K2, và tốn đúng 1 RTT khi RTT ≤ 200 ms. Ở RTT 300 ms có thể **ít hơn 1 RTT** (+200 ms, nhờ probe của client). ML-DSA-87 không bắt tay được với quic-go |
+| ClientHello lai đẩy ngưỡng lên khoảng gấp đôi, nhưng không đủ cho ML-DSA-65 | **Sai về mức độ, đúng về kết luận (thậm chí mạnh hơn).** Ngân sách gấp đôi (3.840 → 7.680 B) nhưng ngưỡng chỉ tăng 76% (3.442 → 6.060 B). Không đủ cho ML-DSA-65, và cũng không đủ cho ML-DSA-44 |

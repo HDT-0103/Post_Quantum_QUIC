@@ -11,7 +11,7 @@ build:                         ## build all binaries for this machine
 	go build -o bin/ ./cmd/...
 
 test:                          ## vet + build
-	go vet ./... && $(MAKE) build
+	go vet ./cmd/... ./internal/... && $(MAKE) build  # not ./...: build/noamp holds the overlay source
 
 real-sizes:                    ## real ECDSA / ML-DSA chain sizes (OpenSSL >= 3.5)
 	scripts/mldsa_chains.sh
