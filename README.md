@@ -11,6 +11,7 @@ limit (RFC 9000 §8.1). Bonus project for Advanced Computer Networks (CSC11004).
 | Figures | `results/figures/*.{png,pdf}` |
 | Original proposal | [docs/proposal.md](docs/proposal.md) (English), [docs/proposal-vi.pdf](docs/proposal-vi.pdf) (Vietnamese original) |
 | Weekly log | [docs/weekly-log.md](docs/weekly-log.md) |
+| Project summary page (open in a browser) | [docs/summary.html](docs/summary.html) |
 
 ## Key results
 
